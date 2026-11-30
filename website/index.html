@@ -52,33 +52,11 @@ figcaption{font-size:.88rem;color:var(--muted);line-height:1.45}
 .hero .banner{margin-block:10px 6px}
 .hero .banner img{border:0;background:#000;border-radius:2px}
 .hero .banner figcaption{color:var(--band-muted)}
-.trip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-.trip div{position:relative}
-.trip img{display:block;width:100%;height:auto}
-.trip span{position:absolute;left:8px;bottom:8px;padding:2px 8px;background:rgba(0,0,0,.6);color:#fff;font-size:.85rem;font-weight:600}
-@media (max-width:560px){.trip{gap:4px}.trip span{font-size:.68rem;left:4px;bottom:4px;padding:1px 5px}}
-ul{margin:0;padding-left:1.2em;display:grid;gap:6px}
-.bands svg{display:block;width:100%;height:auto}
-.bands-scroll{overflow-x:auto}
-.bands-scroll svg{min-width:620px}
-.bands text{font-family:var(--font);fill:var(--muted);font-size:12px}
-.bands text.row{fill:var(--fg);font-size:13px;font-weight:600}
-.bands text.in{fill:#fff;font-size:11px;font-weight:600}
-.bands .axis{stroke:var(--muted);stroke-width:1}
-.refs{list-style:none;padding:0;display:grid;gap:8px}
-.notes{background:var(--panel);border:1px solid var(--rule);padding:16px 20px;font-size:.92rem;color:var(--muted)}
-.notes h3{color:var(--fg);margin-bottom:8px}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
-@media (max-width:760px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.stat{background:var(--panel);border:1px solid var(--rule);border-top:3px solid var(--band);padding:14px 16px;display:grid;gap:4px;align-content:start}
-.stat b{font-size:1.7rem;line-height:1.15;font-variant-numeric:tabular-nums}
-.stat span{font-size:.92rem;color:var(--muted);line-height:1.4}
-.status{list-style:none;padding:0;display:grid;gap:0;border-top:1px solid var(--rule)}
-.status li{display:grid;grid-template-columns:9.5em minmax(0,1fr);gap:16px;padding:10px 0;border-bottom:1px solid var(--rule)}
-.status .tag{font-size:.8rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);padding-top:.2em}
-.status .tag.done{color:#2f8a5f}
-@media (max-width:520px){.status li{grid-template-columns:1fr;gap:2px}}
-footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
+.art{position:relative}
+.art img{display:block;width:100%;height:auto}
+.art span{position:absolute;bottom:8px;padding:2px 8px;color:#fff;font-size:.85rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase;opacity:.85}
+.art .l{left:8px}.art .r{right:8px}.art .c{left:50%;transform:translateX(-50%)}
+@media (max-width:560px){.art span{font-size:.62rem;bottom:2px;padding:1px 4px}}
 </style>
 <style>body{margin:0} img{max-width:100%}</style>
 </head>
@@ -89,12 +67,11 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
   <h1>Joint <span class="ai">(AI)</span> Survey Processing</h1>
   <p class="sub">Combining Rubin, <i>Euclid</i> and Roman at the pixel level with AI</p>
   <figure class="banner">
-    <div class="trip">
-      <div><img src="img/banner_rubin.jpg" alt="A spiral galaxy and its neighbours in Rubin imaging, blurred by the atmosphere"><span>Rubin</span></div>
-      <div><img src="img/banner_jaisp.jpg" alt="The same field as a grid of learned JAISP features, with each galaxy standing out in colour"><span>JAISP learned representation</span></div>
-      <div><img src="img/banner_euclid.jpg" alt="The same spiral galaxy in sharp Euclid imaging, showing spiral arms"><span><i>Euclid</i></span></div>
+    <div class="art">
+      <img src="img/banner.jpg" alt="Artist's impression: a galaxy seen blurred by Rubin on the left and sharp by Euclid on the right, with pixels from both streaming into a glowing mosaic of learned features at the centre">
+      <span class="l">Rubin</span><span class="c">JAISP</span><span class="r"><i>Euclid</i></span>
     </div>
-    <figcaption>The same galaxies in the Extended Chandra Deep Field South as seen by Rubin (left) and <i>Euclid</i> (right), and as the JAISP model represents them after learning from both (centre; each square is one learned feature vector, coloured by its three main components).</figcaption>
+    <figcaption>Artist's impression of JAISP, built from real data: the same galaxy as seen by Rubin (left) and <i>Euclid</i> (right), with pixels from both surveys flowing into the model's learned representation of that field (centre).</figcaption>
   </figure>
   <p class="lede"><b>Joint Survey Processing (JSP)</b> was an IPAC-led initiative that made the case for analyzing the Rubin, <i>Euclid</i> and Roman surveys together, pixel by pixel, so that the combined data are more precise and more reliable than any one survey alone.</p>
   <p class="lede"><b>Joint AI Survey Processing (JAISP)</b> is its successor. It turns that vision into a working system: a foundation model trained directly on Rubin and <i>Euclid</i> images, already delivering joint detections and positions on public data.</p>
@@ -225,7 +202,7 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
       <li>The project is now JAISP; the page title becomes "Joint (AI) Survey Processing". JSP is described as the earlier initiative.</li>
       <li>This content replaces the Home, Science, Publications, Data Products, Team, Meetings and News pages of jsp.ipac.caltech.edu, and the text of the IPAC project page. Older news items can be archived.</li>
       <li>The blending figure is from the existing site. The blending figure is labelled "WFIRST R062"; please relabel as Roman if a source file is available.</li>
-      <li>The three banner panels (made from Rubin DP1 and <i>Euclid</i> Q1 data and the JAISP model, full resolution available) replace the current header background and stock image.</li>
+      <li>The banner image (an artist's impression made from Rubin DP1 and <i>Euclid</i> Q1 data and the JAISP model, full resolution available) replaces the current header background and stock image.</li>
       <li>The filter diagram can be redrawn in IPAC style.</li>
       <li>The ten-band image and model diagram are from Hemmati et al. 2026; full-resolution files are available from the team.</li>
       <li>Add the arXiv link for Hemmati et al. 2026 when it is posted.</li>
