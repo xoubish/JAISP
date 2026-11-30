@@ -156,6 +156,6 @@ if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--ra", default="52.9060,53.2677"); ap.add_argument("--dec", default="-28.3602,-27.9022")
-    ap.add_argument("--out", default="/tmp/shemmati_grism/cube/det23_3025")
+    ap.add_argument("--out", default="/stage/irsa-jointproc-data00/JAISP/grism_cube/det23_3025")
     a = ap.parse_args()
     build([float(v) for v in a.ra.split(",")], [float(v) for v in a.dec.split(",")], a.out)

@@ -13,7 +13,7 @@ KER = REPO / "experiments/grism/nisps_kernel_fit_kfit2.npz"
 dither = int(sys.argv[1]) if len(sys.argv) > 1 else 0
 fr = load_frame(BASE, dither, "23", CALIB)
 cat = catalog_for_frame(fr, sky_catalog(BASE))
-mos = cube_data.load("/tmp/shemmati_grism/cube/det23_3025")
+mos = cube_data.load("/stage/irsa-jointproc-data00/JAISP/grism_cube/det23_3025")
 # isolated galaxy, H 18.5-19.5, trace fully on the detector, no catalogue neighbour within 8"
 ra = np.array([s["ra"] for s in cat]); dec = np.array([s["dec"] for s in cat])
 for s in cat:

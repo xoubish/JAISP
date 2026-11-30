@@ -19,13 +19,15 @@ sys.path.insert(0, str(REPO))
 from models.grism.scene import load_frame, sky_catalog, catalog_for_frame
 from models.grism import cube_data
 from models.grism.cube import CubeFrame, CubeModel
+sys.path.insert(0, str(REPO / "experiments/grism"))
+import cube_diag
 
 BASE = REPO / "data/sir_edff"; CALIB = BASE / "calib/dr1_3025"
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mosaic", default="/tmp/shemmati_grism/cube/det23_3025")
+    ap.add_argument("--mosaic", default="/stage/irsa-jointproc-data00/JAISP/grism_cube/det23_3025")
     ap.add_argument("--kernel", default=str(REPO / "experiments/grism/nisps_kernel_fit_kfit2.npz"))
     ap.add_argument("--holdout", type=int, default=3)
     ap.add_argument("--iters", type=int, default=300)
@@ -38,6 +40,7 @@ def main():
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--ref-maps", default=str(REPO / "experiments/grism/scene_holdout_det23_d3_ssref_maps.npz"))
     ap.add_argument("--wandb", action="store_true")
+    ap.add_argument("--eval-every", type=int, default=50, help="held-out evaluation + figures every N iterations")
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
     dev = args.device
@@ -96,6 +99,72 @@ def main():
                             {"params": [model.log_scale, model.log_thr1, model.log_thr0, model.log_zp], "lr": 1e-2},
                             {"params": nuis, "lr": 1e-2}])
     hist = []
+    print("reference per-source held-out maps:", args.ref_maps, "(exists)" if Path(args.ref_maps).exists() else "(not yet; loaded when it appears)", flush=True)
+    tsrc = [dict(ra=s["ra"], dec=s["dec"], H=s["mags"].get("H", 99.0)) for s in frames[rd]["cat"] if s["id"] in targets]
+
+    def fit_heldout(n=40):
+        """held-out frame: sensitivity copied from the same-grism training frame, background + global shift fitted."""
+        same = [cf for cf in train if cf.fr["grism"] == test.fr["grism"]]
+        with torch.no_grad():
+            test.sens.copy_(same[0].sens); test.bkg.zero_(); test.dxy.zero_()
+            a_test = model.coeffs(test)
+        opt2 = torch.optim.Adam([test.bkg, test.dxy], lr=2e-2)
+        for _ in range(n):
+            opt2.zero_grad()
+            mod = model.render(test, a_test)
+            l = torch.clamp(((test.dat - mod) ** 2 * test.w)[test.w > 0], max=64.0).mean()
+            l.backward(); opt2.step()
+
+    def metrics(cf, save=False):
+        with torch.no_grad():
+            mod = model.render(cf); src = mod - (cf.bkg[0] + cf.bkg[1] * cf.xx + cf.bkg[2] * cf.yy)
+            chi = ((cf.dat - mod) * torch.sqrt(cf.w)).cpu().numpy(); w = cf.w.cpu().numpy(); good = w > 0
+            noise = np.sqrt(1 / np.maximum(w, 1e-12))
+            trace = (src.cpu().numpy() > 3 * noise) & good
+            d = cf.dat.cpu().numpy(); chi0 = (d - np.median(d[good])) * np.sqrt(w)
+        r = lambda x, m: float(np.median(np.abs(x[m]))) if m.sum() else float("nan")
+        row = dict(frame=cf.key, grism=cf.fr["grism"], good=int(good.sum()), trace=int(trace.sum()),
+                   all=r(chi, good), all0=r(chi0, good), traces=r(chi, trace), traces0=r(chi0, trace),
+                   out5=float(np.mean(np.abs(chi[trace]) > 5)), out5_0=float(np.mean(np.abs(chi0[trace]) > 5)))
+        refd = None
+        ref_maps = np.load(args.ref_maps) if Path(args.ref_maps).exists() else None
+        if cf is test and ref_maps is not None:
+            sl = slice(cf.r0, cf.r1)
+            rw = ref_maps["w"][sl]; rnoise = np.sqrt(1 / np.maximum(rw, 1e-12))
+            rtrace = (ref_maps["src"][sl] > 3 * rnoise) & (rw > 0) & good
+            rchi = ref_maps["chi"][sl]
+            row.update(ref_trace_px=int(rtrace.sum()), cube_on_ref_traces=r(chi, rtrace), persource_on_ref_traces=r(rchi, rtrace),
+                       noModel_on_ref_traces=r(chi0, rtrace), cube_out5_ref=float(np.mean(np.abs(chi[rtrace]) > 5)),
+                       persource_out5_ref=float(np.mean(np.abs(rchi[rtrace]) > 5)))
+            refd = dict(chi=rchi, trace=rtrace, w=rw)
+            if save:
+                np.savez_compressed(REPO / f"experiments/grism/cube_holdout_d{cf.key}{args.tag}_maps.npz", chi=chi, model=mod.cpu().numpy(),
+                                    dat=d, w=w, ref_chi=rchi, ref_trace=rtrace, rows=np.array([cf.r0, cf.r1]))
+        return row, chi, refd
+
+    def diagnostics(it, final=False):
+        """held-out score + figures (to W&B and experiments/grism/cube_figs/<tag>/)."""
+        fit_heldout()
+        row, chi, refd = metrics(test, save=final)
+        print(f"[eval it {it}] HELD-OUT " + json.dumps(row), flush=True)
+        figs = {"frame_train0": cube_diag.fig_frame(train[0], model, f"train frame {train[0].key} it {it}"),
+                "frame_heldout": cube_diag.fig_frame(test, model, f"HELD-OUT frame {test.key} it {it}"),
+                "spectra": cube_diag.fig_spectra(cfs[rd], model, tsrc),
+                "calibration": cube_diag.fig_calib(model, train + [test]),
+                "sed_map": cube_diag.fig_sedmap(cfs[rd], model)}
+        if refd is not None:
+            figs["heldout_vs_persource"] = cube_diag.fig_heldout_compare(test, chi, refd)
+        fdir = REPO / f"experiments/grism/cube_figs/{args.tag or 'run'}"; fdir.mkdir(parents=True, exist_ok=True)
+        for k, f in figs.items():
+            f.savefig(fdir / f"{k}_it{it:04d}.png", dpi=80)
+        if run is not None:
+            import wandb
+            run.log({**{f"fig/{k}": wandb.Image(f) for k, f in figs.items()},
+                     **{f"heldout/{k}": v for k, v in row.items() if isinstance(v, (int, float))}}, step=it)
+        import matplotlib.pyplot as plt
+        plt.close("all")
+        return row
+
     for it in range(args.iters):
         t1 = time.time()
         opt.zero_grad()
@@ -115,48 +184,20 @@ def main():
         reg.backward()
         opt.step()
         hist.append(tot)
+        dt = time.time() - t1
         if it % 10 == 0 or it == args.iters - 1:
-            print(f"it {it:4d} loss {tot:.4f} (grism, anchor per frame {[(round(x, 3), round(y, 3)) for x, y in parts]}) {time.time() - t1:.1f}s/it", flush=True)
+            print(f"it {it:4d} loss {tot:.4f} (grism, anchor per frame {[(round(x, 3), round(y, 3)) for x, y in parts]}) {dt:.1f}s/it", flush=True)
         if run is not None:
-            run.log({"loss": tot, **{f"grism_{cf.key}": p[0] for cf, p in zip(train, parts)}, **{f"anchor_{cf.key}": p[1] for cf, p in zip(train, parts)}})
-    # held-out: copy sensitivity from the training frame of the same grism, fit background + global shift
-    same = [cf for cf in train if cf.fr["grism"] == test.fr["grism"]]
-    with torch.no_grad():
-        test.sens.copy_(same[0].sens)
-        a_test = model.coeffs(test)
-    opt2 = torch.optim.Adam([test.bkg, test.dxy], lr=2e-2)
-    for it in range(40):
-        opt2.zero_grad()
-        mod = model.render(test, a_test)
-        l = torch.clamp(((test.dat - mod) ** 2 * test.w)[test.w > 0], max=64.0).mean()
-        l.backward(); opt2.step()
-    print(f"held-out alignment dxy {test.dxy.detach().cpu().numpy().round(3)}", flush=True)
-    # evaluation
-    out = {}
-    with torch.no_grad():
-        for cf in train + [test]:
-            mod = model.render(cf); src = mod - (cf.bkg[0] + cf.bkg[1] * cf.xx + cf.bkg[2] * cf.yy)
-            chi = ((cf.dat - mod) * torch.sqrt(cf.w)).cpu().numpy(); w = cf.w.cpu().numpy(); good = w > 0
-            noise = np.sqrt(1 / np.maximum(w, 1e-12))
-            trace = (src.cpu().numpy() > 3 * noise) & good
-            d = cf.dat.cpu().numpy(); chi0 = (d - np.median(d[good])) * np.sqrt(w)
-            r = lambda x, m: float(np.median(np.abs(x[m]))) if m.sum() else float("nan")
-            row = dict(frame=cf.key, grism=cf.fr["grism"], good=int(good.sum()), trace=int(trace.sum()),
-                       all=r(chi, good), all0=r(chi0, good), traces=r(chi, trace), traces0=r(chi0, trace),
-                       out5=float(np.mean(np.abs(chi[trace]) > 5)), out5_0=float(np.mean(np.abs(chi0[trace]) > 5)))
-            if cf is test and Path(args.ref_maps).exists():
-                ref = np.load(args.ref_maps)
-                sl = slice(cf.r0, cf.r1)
-                rw = ref["w"][sl]; rnoise = np.sqrt(1 / np.maximum(rw, 1e-12))
-                rtrace = (ref["src"][sl] > 3 * rnoise) & (rw > 0) & good
-                rchi = ref["chi"][sl]
-                row.update(ref_trace_px=int(rtrace.sum()), cube_on_ref_traces=r(chi, rtrace), persource_on_ref_traces=r(rchi, rtrace),
-                           noModel_on_ref_traces=r(chi0, rtrace), cube_out5_ref=float(np.mean(np.abs(chi[rtrace]) > 5)),
-                           persource_out5_ref=float(np.mean(np.abs(rchi[rtrace]) > 5)))
-                np.savez_compressed(REPO / f"experiments/grism/cube_holdout_d{cf.key}{args.tag}_maps.npz", chi=chi, model=mod.cpu().numpy(),
-                                    dat=d, w=w, ref_chi=rchi, ref_trace=rtrace, rows=np.array([cf.r0, cf.r1]))
-            print(("HELD-OUT " if cf is test else "TRAIN ") + json.dumps(row), flush=True)
-            out[cf.key] = row
+            run.log({"train/loss": tot, "train/sec_per_it": dt, **{f"train/grism_chi2_{cf.key}": p[0] for cf, p in zip(train, parts)},
+                     **{f"train/anchor_chi2_{cf.key}": p[1] for cf, p in zip(train, parts)},
+                     "calib/log_scale": float(model.log_scale), **{f"calib/zp_{b}": float(model.log_zp[i]) for i, b in enumerate("YJH")}}, step=it)
+        if args.eval_every and it > 0 and it % args.eval_every == 0:
+            diagnostics(it)
+    out = {test.key: diagnostics(args.iters, final=True)}
+    for cf in train:
+        row, _, _ = metrics(cf)
+        print("TRAIN " + json.dumps(row), flush=True)
+        out[cf.key] = row
     torch.save(dict(model=model.state_dict(), args=vars(args), metrics=out, hist=hist,
                     frames={cf.key: dict(sens=cf.sens.detach().cpu(), bkg=cf.bkg.detach().cpu(), dxy=cf.dxy.detach().cpu(), rows=(cf.r0, cf.r1))
                             for cf in train + [test]}),
