@@ -268,3 +268,54 @@ def _gaussian_kernel(sigma, device, dtype):
 
 def lambda_grid(start=11900.0, stop=19000.0, step=13.4):
     return np.arange(start, stop + 0.5 * step, step)
+
+
+def render_sources_batched(stamps: torch.Tensor, spectra: torch.Tensor, A: torch.Tensor, shift_px: torch.Tensor,
+                           box_lo, box_hi, extra_shift=None, kernels=None, box: int = 1, r: int = 16):
+    """Batched `render_source_windowed`: B sources with stamps of one shape, one pixel-integration
+    factor `box` and one window radius `r`, scatter-added into one (H, W) box image.
+
+    stamps (B,ny,nx); spectra (B,L); A (B,2,3) stamp->det affine; shift_px (B,L,2) trace offsets;
+    extra_shift (B,2) or None; kernels = (bank (K,1,k,k), kidx (L,)) or None.
+    """
+    device, dtype = stamps.device, stamps.dtype
+    B, ny, nx = stamps.shape
+    L = spectra.shape[1]
+    W = int(box_hi[0] - box_lo[0]); H = int(box_hi[1] - box_lo[1])
+    A = A.to(dtype)
+    A2 = A[:, :, :2]; A2inv = torch.linalg.inv(A2)                                   # (B,2,2)
+    shift = shift_px.to(dtype)
+    if extra_shift is not None:
+        shift = shift + extra_shift[:, None, :]
+    img = stamps[:, None]                                                             # (B,1,ny,nx)
+    if kernels is not None:
+        bank, kidx = kernels
+        img = F.conv2d(img, bank, padding=bank.shape[-1] // 2)                        # (B,K,ny,nx)
+    if box > 1:
+        kb = torch.full((1, 1, box, box), 1.0 / (box * box), device=device, dtype=dtype)
+        sh_ = img.shape
+        img = F.conv2d(F.pad(img.reshape(-1, 1, ny, nx), (box // 2, box - 1 - box // 2, box // 2, box - 1 - box // 2)), kb).reshape(sh_)
+    img = img[:, kidx] if kernels is not None else img.expand(B, L, ny, nx)            # (B,L,ny,nx)
+    centre = torch.tensor([(nx - 1) / 2, (ny - 1) / 2], device=device, dtype=dtype)
+    pos = (A2 @ centre)[:, None, :] + A[:, None, :, 2] + shift                          # (B,L,2)
+    org = torch.round(pos.detach()) - r                                                 # (B,L,2)
+    wx = torch.arange(2 * r + 1, device=device, dtype=dtype)
+    gx_, gy_ = torch.meshgrid(wx, wx, indexing="xy")
+    win = torch.stack([gx_, gy_], -1).reshape(1, 1, -1, 2)                              # (1,1,n,2)
+    q = win + org[:, :, None, :]                                                        # (B,L,n,2) det px
+    s = torch.einsum("blnj,bij->blni", q - A[:, None, None, :, 2] - shift[:, :, None, :], A2inv)   # (B,L,n,2) stamp px
+    gx = s[..., 0] / max(nx - 1, 1) * 2 - 1; gy = s[..., 1] / max(ny - 1, 1) * 2 - 1
+    grid = torch.stack([gx, gy], -1).reshape(B * L, 2 * r + 1, 2 * r + 1, 2)
+    sampled = F.grid_sample(img.reshape(B * L, 1, ny, nx), grid, mode="bilinear", padding_mode="zeros", align_corners=True)[:, 0]
+    sampled = sampled.reshape(B, L, 2 * r + 1, 2 * r + 1)
+    jac = torch.abs(torch.linalg.det(A2))                                               # (B,)
+    sampled = sampled * spectra[:, :, None, None] * (box * box) / jac[:, None, None, None]
+    oy = (org[..., 1] - float(box_lo[1])).long(); ox = (org[..., 0] - float(box_lo[0])).long()   # (B,L)
+    ar = torch.arange(2 * r + 1, device=device)
+    yy = oy[:, :, None, None] + ar[None, None, :, None]
+    xx = ox[:, :, None, None] + ar[None, None, None, :]
+    yy = yy.expand(B, L, 2 * r + 1, 2 * r + 1); xx = xx.expand(B, L, 2 * r + 1, 2 * r + 1)
+    ok = (yy >= 0) & (yy < H) & (xx >= 0) & (xx < W)
+    out = torch.zeros(H, W, device=device, dtype=dtype)
+    out.index_put_((yy[ok], xx[ok]), sampled[ok], accumulate=True)
+    return out

@@ -1,0 +1,18 @@
+mosaic 11832 x 16860 px at 0.1" (19.7' x 28.1')
+  tile 0/771
+  tile 50/771
+  tile 100/771
+  tile 150/771
+  tile 200/771
+  tile 250/771
+  tile 300/771
+  tile 350/771
+  tile 400/771
+  tile 450/771
+  tile 500/771
+  tile 550/771
+  tile 600/771
+  tile 650/771
+  tile 700/771
+  tile 750/771
+PCA: 32 comps explain 0.935 of the feature variance

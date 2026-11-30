@@ -100,3 +100,4 @@ release/*.zip
 
 # grism decontamination data (copied from the Euclid cluster)
 data/sir_edff/
+experiments/grism/products/

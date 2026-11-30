@@ -29,6 +29,8 @@ def main():
                     "append ':DET' to use another detector for that frame (e.g. 30300:31)")
     ap.add_argument("--mer-stamps", action="store_true", help="VIS cutouts from the MER mosaics where the JAISP tiles do not reach")
     ap.add_argument("--mer-root", default="/tmp/shemmati_grism/products/mer")
+    ap.add_argument("--guard", type=float, default=0.0, help="weight of the summed dead-zone photometric guard (0 = off)")
+    ap.add_argument("--guard-mag", type=float, default=1.0, help="half-width of the guard dead zone [mag]")
     ap.add_argument("--mer-cat", action="store_true", help="add MER-catalogue sources (H<23.5) outside the SIR location-table footprint")
     ap.add_argument("--holdout", type=int, default=3)
     ap.add_argument("--iters", type=int, default=100)
@@ -131,6 +133,7 @@ def main():
           f"sources with 1st-order coverage in >=2 training frames: {(ncov >= 2).sum()}, in 0: {(ncov == 0).sum()}")
     scene.init_params(spec_step=args.spec_step)
     scene.prior_reduce = args.prior_reduce
+    scene.guard_mag, scene.guard_weight = args.guard_mag, args.guard
     if args.shape_prior > 0:
         scene.build_templates()
     print("cosmic rays masked per frame:", {fr["dither"]: fr.get("n_cr", 0) for fr in frames})
@@ -202,6 +205,12 @@ def main():
             axes[2].imshow(chi_tr, origin="lower", vmin=-5, vmax=5, cmap="RdBu_r", aspect="auto"); axes[2].set_title("chi")
             fig.savefig(REPO / f"experiments/grism/scene_train_det{args.det}_d{fr['dither']}{args.tag}.png", dpi=90, bbox_inches="tight")
     chi_t, m_t = stats(test[0], "HELD-OUT")
+    # full-frame held-out maps for model-independent comparisons (e.g. against the pixel-cube model)
+    fr = test[0]
+    np.savez_compressed(REPO / f"experiments/grism/scene_holdout_det{args.det}_d{args.holdout}{args.tag}_maps.npz",
+                        chi=chi_t.astype(np.float32), model=m_t.astype(np.float32), w=fr["w"].cpu().numpy().astype(np.float32),
+                        src=scene.render_frame(fr, with_bkg=False).detach().cpu().numpy().astype(np.float32),
+                        pixmask=scene.pixmask.get(fr["dither"], np.ones_like(chi_t, bool)))
     # figure for held-out frame
     fr = test[0]; sl = crop(fr); d = fr["dat"].cpu().numpy()[sl]; m_t = m_t[sl]; chi_t = chi_t[sl]
     fig, axes = plt.subplots(3, 1, figsize=(18, 14))

@@ -41,6 +41,9 @@ def main():
     ap.add_argument("--min-frames", type=int, default=2)
     ap.add_argument("--mer-root", default="/tmp/shemmati_grism/products/mer")
     ap.add_argument("--no-mer", action="store_true", help="JAISP tiles only, no MER mosaics/catalogue supplement")
+    ap.add_argument("--no-fit-kernel", action="store_true", help="keep the fixed kernel table instead of fitting the NISP-S kernel per detector")
+    ap.add_argument("--guard", type=float, default=1.0)
+    ap.add_argument("--guard-mag", type=float, default=0.5)
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
     t0 = time.time()
@@ -83,12 +86,19 @@ def main():
     kinds = Counter(getattr(s, "stamp_kind", "raw") for s in scene.sources.values())
     print(f"scene: {len(scene.sources)} sources, stamp kinds {dict(kinds)}, setup {time.time() - t0:.0f}s", flush=True)
     scene.init_params(spec_step=args.spec_step)
+    scene.guard_mag, scene.guard_weight = args.guard_mag, args.guard
     if args.shape_prior > 0:
         scene.build_templates()
+    if not args.no_fit_kernel:
+        scene.enable_kernel_fit(args.kernel, ngroups=3)
     t1 = time.time()
     scene.fit(frames, iters=args.iters, lr=0.1, clip_sigma=8.0, smooth=args.smooth, shape_prior_weight=args.shape_prior)
     print(f"fit in {time.time() - t1:.0f}s; final loss {scene.loss_history[-1]:.4f}", flush=True)
     n1, n0 = scene.calibrate_uncovered(keys)
+    kt = scene.kernel_table() if not args.no_fit_kernel else None
+    if kt is not None:
+        for g in range(len(kt["lam"])):
+            print(f"  fitted kernel group {g} ({kt['lam'][g]:.0f} A): core FWHM {0.2355 * kt['sigma1'][g]:.3f}\", wing FWHM {0.2355 * kt['sigma2'][g]:.2f}\", wing frac {kt['f2'][g]:.3f}", flush=True)
     # training-frame residual summary (sanity)
     for fr in frames:
         chi, m = scene.chi_map(fr)
@@ -103,6 +113,10 @@ def main():
         h.attrs.update(dict(obs=args.obs, det=args.det, frames=np.array(keys), iters=args.iters, kernel=Path(args.kernel).name,
                             spec_step=args.spec_step, smooth=args.smooth, shape_prior=args.shape_prior, units="detector counts per wavelength sample (not flux calibrated)"))
         h.create_dataset("lambda", data=scene.lam); h.create_dataset("lambda0", data=scene.lam0)
+        if kt is not None:
+            gk = h.create_group("kernel")
+            for k, v in kt.items():
+                gk.create_dataset(k, data=np.asarray(v))
         gf = h.create_group("frames")
         for fr in frames:
             g = gf.create_group(str(fr["dither"]))

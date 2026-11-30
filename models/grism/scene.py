@@ -20,7 +20,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 
 from .sir_geometry import FrameGeometry
-from .renderer import SourceTrace, render_source, render_source_windowed, lambda_grid, kernel_bank_from_table, two_gauss_kernel
+from .renderer import SourceTrace, render_source, render_source_windowed, render_sources_batched, lambda_grid, kernel_bank_from_table, two_gauss_kernel
 
 
 # --------------------------------------------------------------------------- #
@@ -352,6 +352,7 @@ class GrismScene:
             src.shift = torch.zeros(2, device=self.device, requires_grad=True)
         # photometric prior: log10(sum f1) ~ zp - 0.4 H, zp learned (one scalar), width mag_prior_sigma dex
         self.zp = torch.tensor(float(np.log10(2e4) + 0.4 * 20.0), device=self.device, requires_grad=True)
+        self.log_ratio0 = torch.tensor(float(np.log10(0.05)), device=self.device, requires_grad=True)   # 0th/1st-order flux ratio (log10), learned
         if not hasattr(self, "kernel_params"):
             self.kernel_params = None   # set by enable_kernel_fit()
         self.mag_prior_sigma = 0.3
@@ -403,8 +404,16 @@ class GrismScene:
     def mag_prior(self):
         logs = torch.stack([torch.log10(torch.exp(self.lf1(s)).sum() + 1e-6) for s in self.sources.values()])
         ok = torch.isfinite(self._h)
-        d = (logs - (self.zp - 0.4 * self._h))[ok] / self.mag_prior_sigma
-        return self._reduce(d ** 2)
+        dl = (logs - (self.zp - 0.4 * self._h))[ok]
+        d = dl / self.mag_prior_sigma
+        # 0th order: same photometric expectation times the learned 0th/1st-order ratio
+        logs0 = torch.stack([torch.log10(torch.exp(s.logf0).sum() + 1e-6) for s in self.sources.values()])
+        dl0 = (logs0 - (self.zp + self.log_ratio0 - 0.4 * self._h))[ok]
+        d0 = dl0 / (2.0 * self.mag_prior_sigma)
+        # guard term: summed (not averaged) over sources, zero within +-guard_mag of the photometric
+        # expectation, quadratic beyond -> a faint contaminant cannot absorb a bright neighbour's flux
+        guard = torch.relu(2.5 * dl.abs() - self.guard_mag) ** 2 + torch.relu(2.5 * dl0.abs() - 2.0 * self.guard_mag) ** 2
+        return self._reduce(d ** 2) + self._reduce(d0 ** 2) + self.guard_weight * guard.sum()
 
     # ---- photometric shape prior --------------------------------------- #
     LAM_EFF = {"Y": 10800.0, "J": 13700.0, "H": 17700.0}   # NISP effective wavelengths [A]
@@ -463,7 +472,7 @@ class GrismScene:
         return self._reduce(((sh / width[:, None]) ** 2).sum(1))
 
     def params(self, spectra=True, shifts=True, frames=True):
-        p = [self.zp] if hasattr(self, "zp") else []
+        p = [self.zp, self.log_ratio0] if hasattr(self, "zp") else []
         if getattr(self, "kernel_params", None) is not None:
             p += [self.kernel_params["log_s1"], self.kernel_params["log_s2"], self.kernel_params["logit_f2"]]
         for src in self.sources.values():
@@ -481,8 +490,71 @@ class GrismScene:
         c = fr["sens"]; x = self.lam_n if order == 1 else self.lam0_n
         return torch.exp(c[0] + c[1] * x + c[2] * (2 * x * x - 1))
 
+    batched = True        # batched renderer (groups of sources per call); False = one call per source
+    batch_size = 48
+
+    def _frame_batches(self, fr, order):
+        """Static per-frame, per-order grouping of sources for the batched renderer: list of dicts with
+        ids, stacked affine A (B,2,3), trace offsets (B,L,2), stamp shape, box factor and window radius."""
+        cache = fr.setdefault("_batches", {})
+        if order in cache:
+            return cache[order]
+        key = fr["dither"]
+        groups = {}
+        for src in self.sources.values():
+            tr = src.traces.get((key, order))
+            if tr is None:
+                continue
+            ny, nx = src.stamp.shape
+            scale = float(np.sqrt(abs(np.linalg.det(np.asarray(tr.A)[:, :2]))))
+            box = int(round(1.0 / scale)) if scale < 1 else 1
+            r = int(np.ceil(0.5 * max(ny, nx) * scale)) + 3
+            groups.setdefault((ny, nx, box, r), []).append((src.id, tr))
+        out = []
+        for (ny, nx, box, r), items in groups.items():
+            for i in range(0, len(items), self.batch_size):
+                chunk = items[i:i + self.batch_size]
+                out.append(dict(ids=[c[0] for c in chunk], box=box, r=r,
+                                A=torch.tensor(np.stack([np.asarray(c[1].A) for c in chunk]), dtype=torch.float32, device=self.device),
+                                shift_px=torch.tensor(np.stack([np.asarray(c[1].shift_px) for c in chunk]), dtype=torch.float32, device=self.device)))
+        cache[order] = out
+        return out
+
+    def _render_frame_batched(self, fr, exclude, orders, only):
+        img = torch.zeros(self.H, self.W, device=self.device)
+        s1 = self.sens_factor(fr, 1); s0 = self.sens_factor(fr, 0)
+        kern1, kern0 = self.kernel_banks()
+        for order in orders:
+            kern = kern1 if order == 1 else kern0
+            for b in self._frame_batches(fr, order):
+                sel = [i for i, sid in enumerate(b["ids"]) if (exclude is None or sid not in exclude) and (only is None or sid in only)]
+                if not sel:
+                    continue
+                srcs = [self.sources[b["ids"][i]] for i in sel]
+                stamps = torch.stack([s.stamp for s in srcs])
+                f = torch.stack([torch.exp(self.lf1(s)) * s1 if order == 1 else torch.exp(s.logf0) * s0 for s in srcs])
+                sh = torch.stack([s.shift for s in srcs])
+                if "dxy" in fr:
+                    sh = sh + fr["dxy"][None, :]
+                idx = torch.as_tensor(sel, device=self.device)
+                A = b["A"][idx]; spx = b["shift_px"][idx]
+                args = (stamps, f, A, spx, sh, kern[0])
+                fn = lambda st_, f_, A_, spx_, sh_, kb_, ki=kern[1], box=b["box"], r=b["r"]: render_sources_batched(
+                    st_, f_, A_, spx_, self.box_lo, self.box_hi, extra_shift=sh_, kernels=(kb_, ki), box=box, r=r)
+                if torch.is_grad_enabled():
+                    sub = torch.utils.checkpoint.checkpoint(fn, *args, use_reentrant=False)
+                else:
+                    sub = fn(*args)
+                img = img + sub
+        return img
+
     def render_frame(self, fr, exclude=None, orders=(1, 0), with_bkg=True, only=None):
         key = fr["dither"]
+        if self.batched:
+            img = self._render_frame_batched(fr, exclude, orders, only)
+            if with_bkg:
+                img = img + fr["bkg"][0] + fr["bkg"][1] * fr["xx"] + fr["bkg"][2] * fr["yy"]
+            return img
         img = torch.zeros(self.H, self.W, device=self.device)
         s1 = self.sens_factor(fr, 1); s0 = self.sens_factor(fr, 0)
         kern1, kern0 = self.kernel_banks()
@@ -539,6 +611,8 @@ class GrismScene:
         instrumental response is re-estimated from the bright sources every `recalibrate_every` iterations."""
         frames = self.frames if frames is None else frames
         self.mag_prior_weight = mag_prior_weight
+        if not hasattr(self, "guard_mag"):
+            self.guard_mag, self.guard_weight = 1.0, 0.0
         self.shape_prior_weight = shape_prior_weight
         train_keys = [fr["dither"] for fr in frames]
         opt = torch.optim.Adam([{"params": self.params(frames=False), "lr": lr},
