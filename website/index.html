@@ -64,6 +64,11 @@ ul{margin:0;padding-left:1.2em;display:grid;gap:6px}
 .refs{list-style:none;padding:0;display:grid;gap:8px}
 .notes{background:var(--panel);border:1px solid var(--rule);padding:16px 20px;font-size:.92rem;color:var(--muted)}
 .notes h3{color:var(--fg);margin-bottom:8px}
+.tablewrap{overflow-x:auto}
+table.team{border-collapse:collapse;width:100%}
+.team th,.team td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--rule);vertical-align:top}
+.team th{font-size:.85rem;color:var(--muted);font-weight:600;border-bottom:2px solid var(--rule)}
+.team td:first-child{font-weight:600;white-space:nowrap}
 footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
 </style>
 <style>body{margin:0} img{max-width:100%}</style>
@@ -200,9 +205,19 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
 
 <section id="team"><div class="wrap">
   <h2>Team</h2>
-  <div class="read">
-    <p>Rachel Akeson, Darren Dowell, Andreas Faisst, Thomas Greene, George Helou, Shoubaneh Hemmati, Yu-Heng (Ian) Lin and David Shupe.</p>
-  </div>
+  <div class="tablewrap"><table class="team">
+    <thead><tr><th>Name</th><th>Institution</th><th>Expertise / role</th></tr></thead>
+    <tbody>
+      <tr><td>George Helou</td><td>Caltech/IPAC</td><td>Asteroids, star formation</td></tr>
+      <tr><td>Rachel Akeson</td><td>Caltech/IPAC</td><td></td></tr>
+      <tr><td>Darren Dowell</td><td>JPL</td><td></td></tr>
+      <tr><td>Andreas Faisst</td><td>Caltech/IPAC</td><td>Extragalactic astrophysics and machine learning</td></tr>
+      <tr><td>Thomas Greene</td><td>Caltech/IPAC</td><td></td></tr>
+      <tr><td>Shoubaneh Hemmati</td><td>Caltech/IPAC</td><td></td></tr>
+      <tr><td>Yu-Heng (Ian) Lin</td><td>Caltech/IPAC</td><td></td></tr>
+      <tr><td>David Shupe</td><td>Caltech/IPAC</td><td></td></tr>
+    </tbody>
+  </table></div>
 </div></section>
 
 <footer><div class="wrap">
