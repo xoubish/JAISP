@@ -11,24 +11,22 @@
 :root{
   --bg:#ffffff; --band:#1d3557; --band-fg:#ffffff; --band-muted:#c9d4e5;
   --fg:#1e2430; --muted:#5b6475; --rule:#dde2ea; --link:#1a5b9c; --panel:#f4f6f9;
-  --accent:#f2c14e;
+  --accent:#f2c14e; --h2:#1d3557;
   --font:"Source Sans 3","Helvetica Neue",Arial,sans-serif;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#12161d; --band:#1a2b44; --band-fg:#f1f4f8; --band-muted:#a9b6ca;
-  --fg:#e3e7ee; --muted:#9aa3b2; --rule:#2a3240; --link:#7fb3ea; --panel:#1a2029; color-scheme:dark}}
+  --fg:#e3e7ee; --muted:#9aa3b2; --rule:#2a3240; --link:#7fb3ea; --panel:#1a2029; --h2:#e3e7ee; color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#12161d; --band:#1a2b44; --band-fg:#f1f4f8; --band-muted:#a9b6ca;
-  --fg:#e3e7ee; --muted:#9aa3b2; --rule:#2a3240; --link:#7fb3ea; --panel:#1a2029; color-scheme:dark}
+  --fg:#e3e7ee; --muted:#9aa3b2; --rule:#2a3240; --link:#7fb3ea; --panel:#1a2029; --h2:#e3e7ee; color-scheme:dark}
 *{box-sizing:border-box}
 body{background:var(--bg);color:var(--fg);font-family:var(--font);font-size:17px;line-height:1.6}
 a{color:var(--link)} a:focus-visible{outline:2px solid var(--link);outline-offset:2px}
 .wrap{max-width:1040px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
 h1,h2,h3{text-wrap:balance;line-height:1.2;margin:0;font-weight:700}
 h1{font-size:clamp(2rem,4.5vw,2.8rem)}
-h2{font-size:1.55rem;color:var(--band)}
-:root:not([data-theme="light"]) h2{color:inherit}
-@media (prefers-color-scheme:light){:root:not([data-theme="dark"]) h2{color:var(--band)}}
+h2{font-size:1.55rem;color:var(--h2)}
 h3{font-size:1.1rem}
 p{margin:0}
 .draft{background:var(--panel);border-bottom:1px solid var(--rule);font-size:.9rem;color:var(--muted)}
@@ -36,7 +34,7 @@ p{margin:0}
 .hero{background:var(--band);color:var(--band-fg);margin-top:calc(-1 * env(safe-area-inset-top,0px));padding-top:env(safe-area-inset-top,0px)}
 .hero .wrap{padding-block:44px 40px;display:grid;gap:12px}
 .hero .sub{font-size:1.15rem;color:var(--band-muted)}
-.hero .lede{font-size:1.15rem;max-width:66ch}
+.hero .lede{font-size:1.1rem}
 h1 .ai{color:var(--accent);font-weight:600}
 nav{border-bottom:1px solid var(--rule)}
 nav .wrap{display:flex;flex-wrap:wrap;gap:4px 24px;padding-block:10px}
@@ -52,11 +50,21 @@ figcaption{font-size:.88rem;color:var(--muted);line-height:1.45}
 .hero .banner{margin-block:10px 6px}
 .hero .banner img{border:0;background:#000;border-radius:2px}
 .hero .banner figcaption{color:var(--band-muted)}
-.art{position:relative}
-.art img{display:block;width:100%;height:auto}
-.art span{position:absolute;bottom:8px;padding:2px 8px;color:#fff;font-size:.85rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase;opacity:.85}
-.art .l{left:8px}.art .r{right:8px}.art .c{left:50%;transform:translateX(-50%)}
-@media (max-width:560px){.art span{font-size:.62rem;bottom:2px;padding:1px 4px}}
+.hero .banner img{display:block;width:100%;height:auto}
+.ledes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 36px}
+@media (max-width:760px){.ledes{grid-template-columns:1fr}}
+ul{margin:0;padding-left:1.2em;display:grid;gap:6px}
+.bands svg{display:block;width:100%;height:auto}
+.bands-scroll{overflow-x:auto}
+.bands-scroll svg{min-width:620px}
+.bands text{font-family:var(--font);fill:var(--muted);font-size:12px}
+.bands text.row{fill:var(--fg);font-size:13px;font-weight:600}
+.bands text.in{fill:#fff;font-size:11px;font-weight:600}
+.bands .axis{stroke:var(--muted);stroke-width:1}
+.refs{list-style:none;padding:0;display:grid;gap:8px}
+.notes{background:var(--panel);border:1px solid var(--rule);padding:16px 20px;font-size:.92rem;color:var(--muted)}
+.notes h3{color:var(--fg);margin-bottom:8px}
+footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
 </style>
 <style>body{margin:0} img{max-width:100%}</style>
 </head>
@@ -67,13 +75,13 @@ figcaption{font-size:.88rem;color:var(--muted);line-height:1.45}
   <h1>Joint <span class="ai">(AI)</span> Survey Processing</h1>
   <p class="sub">Combining Rubin, <i>Euclid</i> and Roman at the pixel level with AI</p>
   <figure class="banner">
-    <div class="art">
-      <img src="img/banner.jpg" alt="Artist's impression: a galaxy seen blurred by Rubin on the left and sharp by Euclid on the right, with pixels from both streaming into a glowing mosaic of learned features at the centre">
-    </div>
+    <img src="img/banner.jpg" alt="Artist's impression: a galaxy seen blurred by Rubin on the left and sharp by Euclid on the right, with pixels from both streaming into a glowing mosaic of learned features at the centre">
     <figcaption>Artist's impression of JAISP, built from real data: the same galaxy as seen by Rubin (left) and <i>Euclid</i> (right), with pixels from both surveys flowing into the model's learned representation of that field (centre).</figcaption>
   </figure>
-  <p class="lede"><b>Joint Survey Processing (JSP)</b> was an IPAC-led initiative that made the case for analyzing the Rubin, <i>Euclid</i> and Roman surveys together, pixel by pixel, so that the combined data are more precise and more reliable than any one survey alone.</p>
-  <p class="lede"><b>Joint AI Survey Processing (JAISP)</b> is its successor. It turns that vision into a working system: a foundation model trained directly on Rubin and <i>Euclid</i> images, already delivering joint detections and positions on public data.</p>
+  <div class="ledes">
+    <p class="lede"><b>Joint Survey Processing (JSP)</b> was an IPAC-led initiative that made the case for analyzing the Rubin, <i>Euclid</i> and Roman surveys together, pixel by pixel, so that the combined data are more precise and more reliable than any one survey alone.</p>
+    <p class="lede"><b>Joint AI Survey Processing (JAISP)</b> is its successor. It turns that vision into a working system: a foundation model trained directly on Rubin and <i>Euclid</i> images, already delivering joint detections and positions on public data.</p>
+  </div>
 </div></header>
 
 <nav aria-label="Sections"><div class="wrap">
