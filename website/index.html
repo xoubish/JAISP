@@ -83,25 +83,21 @@ footer .wrap{padding-block:32px;color:var(--muted);font-size:.9rem;display:grid;
 html{scroll-behavior:smooth}
 </style>
 
-<div class="draftbar"><div class="wrap"><b>Draft mockup.</b> This page shows how the JAISP team proposes updating <a href="https://jsp.ipac.caltech.edu/">jsp.ipac.caltech.edu</a> and the <a href="https://www.ipac.caltech.edu/project/joint-survey-processing">IPAC JSP project page</a>. Content, not styling, is the request: please adapt it to the IPAC templates. Yellow boxes are notes for the editors and are not page text.</div></div>
+<div class="draftbar"><div class="wrap"><b>Draft mockup</b> of proposed updates to <a href="https://jsp.ipac.caltech.edu/">jsp.ipac.caltech.edu</a> and the <a href="https://www.ipac.caltech.edu/project/joint-survey-processing">IPAC JSP project page</a>. Content is the request; please adapt it to IPAC templates. Yellow boxes are notes for editors.</div></div>
 
 <nav class="top" aria-label="Sections"><div class="wrap">
   <a class="brand" href="#top">JSP</a>
   <a class="l" href="#why">Why JSP</a>
-  <a class="l" href="#jaisp">JAISP</a>
-  <a class="l" href="#results">Results</a>
-  <a class="l" href="#products">Data &amp; code</a>
-  <a class="l" href="#future">Roadmap</a>
-  <a class="l" href="#history">History</a>
-  <a class="l" href="#publications">Publications</a>
+  <a class="l" href="#approach">Approach</a>
+  <a class="l" href="#vision">Vision</a>
+  <a class="l" href="#resources">Resources</a>
   <a class="l" href="#team">Team</a>
 </div></nav>
 
 <header class="hero" id="top"><div class="wrap">
   <p class="eyebrow">IPAC · Caltech · NASA</p>
   <h1>Joint Survey Processing</h1>
-  <p class="lede">Rubin, <i>Euclid</i> and Roman are observing the same sky from 0.3 to 2.3&nbsp;µm. Joint Survey Processing (JSP) combines their pixels into one consistent dataset. Its current phase, JAISP (Joint AI Survey Processing), does this with a foundation model trained on the first public Rubin and <i>Euclid</i> data.</p>
-
+  <p class="lede">Rubin, <i>Euclid</i> and Roman are mapping the same sky from 0.3 to 2.3&nbsp;µm. Joint Survey Processing (JSP) combines their pixels into one consistent view of the universe, now using AI trained directly on the survey data.</p>
   <figure>
     <div class="bands" role="img" aria-label="Wavelength coverage of Rubin ugrizy, Euclid VIS Y J H, and Roman WFI filters from 0.3 to 2.3 microns">
     <svg viewBox="0 0 900 210" xmlns="http://www.w3.org/2000/svg">
@@ -139,197 +135,64 @@ html{scroll-behavior:smooth}
     </div>
     <figcaption class="figcap">Three surveys, one sky. Rubin sees deep in the optical from the ground. <i>Euclid</i> adds sharp optical and near-infrared imaging from space. Roman will extend sharp imaging to 2.3&nbsp;µm. JAISP currently combines the ten Rubin and <i>Euclid</i> bands; Roman is the next stream.</figcaption>
   </figure>
-  <div class="note">Suggested replacement for the current hero image (a stock photo). The filter diagram can be redrawn in IPAC style; approximate band edges are given in the SVG.</div>
 </div></header>
 
 <section id="why"><div class="wrap">
   <p class="eyebrow">Why JSP</p>
-  <h2>The surveys are stronger together than apart</h2>
+  <h2>Stronger together than apart</h2>
   <div class="read" style="display:grid;gap:14px">
-    <p>Precision cosmology is now limited by systematic errors more than by the number of galaxies measured. Rubin, <i>Euclid</i> and Roman can calibrate and cross-check one another, but only if their data are combined at the level of pixels, not just matched catalogs.</p>
-    <p>From the ground, up to a quarter of faint sources in early Rubin stacks, and up to half at full depth, are blended with neighbours. Space imaging separates them. Small positional offsets between surveys bias any photometry measured across them. These effects feed directly into weak-lensing shapes and photometric redshifts, the core measurements of dark-energy cosmology.</p>
-    <p>Joint processing also serves:</p>
-    <ul class="plain">
-      <li>Dark energy from weak lensing and photometric redshifts</li>
-      <li>The Hubble constant from strong-lensing time delays</li>
-      <li>The most distant galaxies and the epoch of reionization</li>
-      <li>Stellar proper motions and Galactic structure, far fainter than <i>Gaia</i></li>
-      <li>Microlensing by free-floating planets and stellar-mass black holes</li>
-      <li>Orbits and colours of Solar System objects</li>
-    </ul>
-  </div>
-  <div class="note">Condensed from the current Home and Science pages, rewritten in present tense now that all three missions are operating or near launch. "Formerly LSST / WFIRST" wording removed.</div>
-</div></section>
-
-<section id="jaisp"><div class="wrap">
-  <p class="eyebrow">JAISP · Joint AI Survey Processing</p>
-  <h2>One learned representation of ten bands</h2>
-  <p class="read">The 2020 JSP study scoped joint processing as a classical pipeline: about two hundred work-years of development and a billion CPU hours. JAISP takes a different route. A foundation model learns the joint structure of Rubin and <i>Euclid</i> imaging once, and small networks reuse it for each measurement.</p>
-  <div class="steps">
-    <div class="step"><span class="n">Step 1 · Pretrain</span><h3>Learn from pixels alone</h3><p>The model sees Rubin <i>ugrizy</i> and <i>Euclid</i> VIS, <i>Y</i>, <i>J</i>, <i>H</i> together. One band is hidden and the model predicts it from the other nine. No labels are needed.</p></div>
-    <div class="step"><span class="n">Step 2 · Freeze</span><h3>Keep the representation fixed</h3><p>The trained encoder captures how sources look across instruments with different resolution, sampling and noise. Pretraining took about 8 GPU-hours.</p></div>
-    <div class="step"><span class="n">Step 3 · Attach heads</span><h3>Measure with small networks</h3><p>Lightweight heads read the frozen features for detection and astrometry. Each has under a million parameters and trains in minutes. Photometry, shape and redshift heads are in development.</p></div>
-  </div>
-  <figure>
-    <img src="img/architecture.jpg" alt="JAISP architecture: per-band stems feed a two-stream Rubin and Euclid encoder that merges into a shared transformer bottleneck, with masked-band reconstruction during pretraining and task heads afterwards">
-    <figcaption class="figcap">The JAISP model. Rubin (0.2″ pixels) and <i>Euclid</i> (0.1″ pixels) images enter separate branches that meet on a common grid. A transformer mixes the joint features. During pretraining the model reconstructs a hidden band; afterwards, task heads read the frozen features.</figcaption>
-  </figure>
-  <div class="two">
-    <figure>
-      <img src="img/data.jpg" alt="ECDFS training field on the Euclid VIS mosaic, the EDF-S test field, and the ten input bands for one tile">
-      <figcaption class="figcap">Training data: about 0.2&nbsp;deg² of the Extended Chandra Deep Field South (ECDFS), observed in Rubin Data Preview 1 and <i>Euclid</i> Quick Release 1. A second deep field, EDF-S, is held out for testing.</figcaption>
-    </figure>
-    <figure>
-      <img src="img/reconstruction.jpg" alt="True, reconstructed and residual images for Rubin r, Euclid VIS and Euclid H bands">
-      <figcaption class="figcap">A held-out band reconstructed from the other nine, for Rubin <i>r</i>, <i>Euclid</i> VIS and <i>Euclid H</i>. Left to right: truth, reconstruction, residual.</figcaption>
-    </figure>
+    <p>Each survey has its own strength: Rubin's depth from the ground, <i>Euclid</i>'s sharp images from space, and Roman's sharp infrared view to come. Combined at the pixel level, they separate blended sources, share one positional reference, and measure colours consistently. Catalog matching alone cannot do this.</p>
+    <p>This matters most for precision cosmology, where systematic errors now dominate. It also benefits studies of the first galaxies, Galactic structure and stellar motions, microlensing, and the Solar System.</p>
   </div>
 </div></section>
 
-<section id="results"><div class="wrap">
-  <p class="eyebrow">First results · Rubin DP1 + <i>Euclid</i> Q1</p>
-  <h2>Deeper, sharper and consistent across surveys</h2>
-  <div class="stats">
-    <div class="stat"><b>+0.3 mag</b><span>deeper point-source detection using all ten bands instead of <i>Euclid</i> VIS alone</span></div>
-    <div class="stat"><b>50 → 6–10 mas</b><span>median offset between bands, before and after the astrometry head</span></div>
-    <div class="stat"><b>9–10 mas</b><span>coherent offset measured between the Rubin and <i>Euclid</i> astrometric frames, both tied to <i>Gaia</i></span></div>
-    <div class="stat"><b>No retraining</b><span>both heads work on a second deep field (EDF-S) without measurable loss</span></div>
-  </div>
-
-  <div class="two">
-    <figure>
-      <img src="img/detection.jpg" alt="A Euclid VIS tile with classical, foundation-model and catalog detections overlaid">
-      <figcaption class="figcap"><b>Detection.</b> A held-out <i>Euclid</i> VIS tile, 1.7′ across, with the classical source list (cyan) and the JAISP detections (magenta). The ten-band detector recovers nearly all <i>Euclid</i> catalog sources and breaks up fewer extended galaxies.</figcaption>
-    </figure>
-    <div style="display:grid;gap:24px;align-content:start;min-width:0">
-      <figure>
-        <img src="img/depth.jpg" alt="Completeness versus VIS magnitude for ten-band and VIS-only injections">
-        <figcaption class="figcap"><b>Depth.</b> Injected point sources are recovered about 0.3&nbsp;mag fainter when all ten bands are used (blue) than with VIS alone (orange), reaching 50% completeness at VIS ≈ 26.7. That is roughly 20% more sources at the faint limit.</figcaption>
-      </figure>
-      <figure>
-        <img src="img/astrometry.jpg" alt="Median position error versus signal-to-noise for classical centroids and the JAISP astrometry head">
-        <figcaption class="figcap"><b>Astrometry.</b> Against injected truth, classical centroids in Rubin bands degrade to ~45&nbsp;mas at S/N = 5. The JAISP head keeps ~17&nbsp;mas, close to the <i>Euclid</i> VIS limit.</figcaption>
-      </figure>
-    </div>
-  </div>
-
-  <figure>
-    <img src="img/concordance.jpg" alt="Maps of the cross-survey astrometric offset field over ECDFS before and after correction">
-    <figcaption class="figcap"><b>The concordance field.</b> Rubin and <i>Euclid</i> are each tied to <i>Gaia</i>, yet their frames disagree by a smooth 5–13&nbsp;mas pattern across the field. Two independent methods recover the same map (top left, centre). After the JAISP correction it vanishes (top right). A common reference frame across surveys was the first requirement of the original JSP study.</figcaption>
-  </figure>
-
-  <figure>
-    <img src="img/transfer.jpg" alt="Detection and astrometry performance on ECDFS versus the unseen EDF-S field">
-    <figcaption class="figcap"><b>Transfer to new sky.</b> Trained only on ECDFS and applied unchanged to the <i>Euclid</i> Deep Field South, detection and astrometry perform as well as on the training field.</figcaption>
-  </figure>
-  <div class="note">Figures are from Hemmati et al. (2026, submitted to ApJ). Higher-resolution versions are in the repository under <code>paper/figures/</code>. If space is limited, the minimum set is: filter diagram, architecture, detection, concordance field.</div>
-</div></section>
-
-<section id="products"><div class="wrap">
-  <p class="eyebrow">Data &amp; code</p>
-  <h2>Open and reproducible</h2>
+<section id="approach"><div class="wrap">
+  <p class="eyebrow">Approach · JAISP</p>
+  <h2>Joint AI Survey Processing</h2>
   <div class="read" style="display:grid;gap:14px">
-    <p>All JAISP software is public under a BSD 3-clause licence: the foundation model, the detection and astrometry heads, training recipes, validation scripts and the notebooks behind every figure.</p>
-    <ul class="plain">
-      <li><b>Code:</b> <a href="https://github.com/xoubish/JAISP">github.com/xoubish/JAISP</a></li>
-      <li><b>Trained weights and catalogs</b> for ECDFS and EDF-S (detections and corrected per-source positions), CC-BY 4.0, archived on Zenodo: <a href="https://doi.org/10.5281/zenodo.23598660">10.5281/zenodo.23598660</a></li>
-      <li><b>Inputs:</b> Rubin DP1 coadds from the Rubin Science Platform and <i>Euclid</i> Q1 MER mosaics from <a href="https://irsa.ipac.caltech.edu/">IRSA</a></li>
-      <li><b>Cost to run:</b> about a minute per 102″ tile on 8 CPU cores, a fraction of a second on one GPU</li>
-    </ul>
+    <p>The original JSP study (2020) scoped joint processing as a large classical pipeline. JAISP takes a different route: a single foundation model learns, without labels, how the same sky looks to every instrument. Small, inexpensive networks then reuse it for each measurement: finding sources, measuring positions, and, in development, brightness, shapes and distances.</p>
+    <p>Trained on the first public Rubin and <i>Euclid</i> data, JAISP already finds fainter sources than either survey alone, places every band on <i>Euclid</i>'s sharp positional grid, and works on new sky without retraining.</p>
   </div>
-  <div class="tablewrap"><table>
-    <thead><tr><th>Original JSP product tier</th><th>Planned in 2020</th><th>Status in 2026</th></tr></thead>
-    <tbody>
-      <tr><td>Tier 0</td><td>Calibrated single-epoch and coadded survey images</td><td>Provided by the surveys (Rubin DP1, <i>Euclid</i> Q1, DR1)</td></tr>
-      <tr><td>Tier 1</td><td>Astrometric and photometric concordance across surveys</td><td>Astrometric concordance demonstrated on ECDFS; photometric concordance in development</td></tr>
-      <tr><td>Tier 2</td><td>Joint catalogs: detection, PSFs, photometry, morphology, deblending</td><td>Ten-band detection released; photometry, shapes and redshifts in development</td></tr>
-      <tr><td>Tier 3</td><td>User interface and scalable processing</td><td>Planned, with IRSA</td></tr>
-    </tbody>
-  </table></div>
-  <div class="note">Replaces the current Data Products page, which lists only planned tiers. Zenodo DOI and the v1.0 tag must be confirmed live before this goes up. Tier 3 wording needs IRSA sign-off.</div>
+  <figure>
+    <img src="img/architecture.jpg" alt="JAISP model: Rubin and Euclid images enter separate branches that merge into one shared representation, which feeds small task networks">
+    <figcaption class="figcap">Rubin and <i>Euclid</i> images enter separate branches that merge into one shared representation. Small task networks read it for each measurement.</figcaption>
+  </figure>
+  <div class="note">One figure is enough here. Optional alternatives: the detection overlay or the concordance-field map from the JAISP paper (in the repository under <code>paper/figures/</code>).</div>
 </div></section>
 
-<section id="future"><div class="wrap">
-  <p class="eyebrow">Roadmap</p>
-  <h2>From two surveys to three</h2>
-  <div class="two">
-    <div style="display:grid;gap:12px;align-content:start">
-      <h3>Next</h3>
-      <ul class="plain">
-        <li><b>Complete the measurements.</b> Photometry, galaxy shape and photometric-redshift heads built on the same frozen model.</li>
-        <li><b>Deeper data.</b> Retrain on <i>Euclid</i> DR1 and on Rubin survey releases as they arrive. Sharper and deeper images improve every result above.</li>
-        <li><b>Closer to the raw data.</b> Move from coadded mosaics to individual exposures, where more of the instrument signal survives.</li>
-      </ul>
-    </div>
-    <div style="display:grid;gap:12px;align-content:start">
-      <h3>Roman</h3>
-      <ul class="plain">
-        <li><b>A third stream.</b> Add Roman Wide Field Instrument imaging as a third branch of the model, alongside Rubin and <i>Euclid</i>.</li>
-        <li><b>One reference frame.</b> Extend the concordance field to a common astrometric and photometric frame for all three surveys.</li>
-        <li><b>Deep fields first.</b> Begin where all three surveys overlap: the <i>Euclid</i> Deep Fields, including those proposed for Roman early observations by the JSP team in 2021.</li>
-        <li><b>Community access.</b> Serve joint models and products through IPAC and IRSA.</li>
-      </ul>
-    </div>
-  </div>
-  <div class="note">Vision text is a first draft for team review. Please confirm the Roman wording (funded effort vs. proposed vs. vision) before publication.</div>
-</div></section>
-
-<section id="history"><div class="wrap">
-  <p class="eyebrow">History</p>
-  <h2>From study to demonstration</h2>
-  <ol class="timeline">
-    <li><span class="y">2015</span><span>Jain et al. white paper, “The Whole is Greater than the Sum of the Parts”</span></li>
-    <li><span class="y">2017</span><span>Rhodes et al., scientific synergy between LSST and <i>Euclid</i></span></li>
-    <li><span class="y">2019</span><span>Astro2020 science and technical white papers; NASA-funded JSP study led by IPAC</span></li>
-    <li><span class="y">2020</span><span>JSP Final Report (Chary et al.) defines the concordance requirement and product tiers</span></li>
-    <li><span class="y">2021</span><span>Roman early-science white papers on the <i>Euclid</i> Deep Fields and the Galactic Plane</span></li>
-    <li><span class="y">2022</span><span>JSP I and II prototype joint processing with HST and Subaru on COSMOS; AAS splinter session</span></li>
-    <li><span class="y">2023</span><span><i>Euclid</i> launches</span></li>
-    <li><span class="y">2025</span><span>First public data: <i>Euclid</i> Q1 and Rubin DP1</span></li>
-    <li><span class="y">2026</span><span>JAISP: first joint foundation model of Rubin and <i>Euclid</i> pixels</span></li>
-    <li class="future"><span class="y">2027+</span><span>Roman launch; three-survey joint processing</span></li>
-  </ol>
-  <div class="note">Replaces the Meetings and News pages, which stop in 2022. Older news items can be archived.</div>
-</div></section>
-
-<section id="publications"><div class="wrap">
-  <p class="eyebrow">Publications</p>
-  <h2>Papers and reports</h2>
-  <ul class="pubs">
-    <li class="new">Hemmati, S., Helou, G., Lin, Y.-H., et al. 2026, <i>JAISP: A Joint Rubin–Euclid Foundation Model for Cross-Instrument Source Detection and Astrometry</i>, submitted to ApJ <span class="tag">new</span></li>
-    <li>Fajardo-Acosta, S., et al. 2022, ApJ, 930, 71. <a href="https://doi.org/10.3847/1538-4357/ac5a4f">Joint Survey Processing II: stellar proper motions in COSMOS from HST and Subaru</a></li>
-    <li>Faisst, A., et al. 2022, ApJ, 929, 66. <a href="https://doi.org/10.3847/1538-4357/ac59b3">Joint Survey Processing I: compact oddballs in COSMOS</a></li>
-    <li>Melchior, P., et al. 2021, Nature Reviews Physics, 3, 712. <a href="https://ui.adsabs.harvard.edu/abs/2021NatRP...3..712M">The challenge of blending in large sky surveys</a></li>
-    <li>Chary, R., et al. 2020, <a href="https://arxiv.org/abs/2008.10663">Joint Survey Processing of Euclid, Rubin and Roman: Final Report</a>, arXiv:2008.10663</li>
-    <li>Chary, R., et al. 2019, <a href="https://ui.adsabs.harvard.edu/abs/2019BAAS...51g.202C">Astro2020 technical white paper</a> and <a href="https://ui.adsabs.harvard.edu/abs/2019BAAS...51c..44C">science white paper</a></li>
-    <li>Rhodes, J., et al. 2017, ApJS, 233, 21. <a href="https://ui.adsabs.harvard.edu/abs/2017ApJS..233...21R">Scientific synergy between LSST and Euclid</a></li>
-    <li>Jain, B., et al. 2015, <a href="https://arxiv.org/abs/1501.07897">The whole is greater than the sum of the parts</a>, arXiv:1501.07897</li>
+<section id="vision"><div class="wrap">
+  <p class="eyebrow">Vision</p>
+  <h2>Toward a single view of Rubin, <i>Euclid</i> and Roman</h2>
+  <ul class="plain read">
+    <li><b>Complete the measurements:</b> brightness, shape and distance for every source, from all bands at once.</li>
+    <li><b>Grow with the data:</b> retrain as deeper Rubin and <i>Euclid</i> releases arrive, and move closer to the raw exposures.</li>
+    <li><b>Add Roman:</b> bring Roman in as a third survey, starting in the deep fields all three share.</li>
+    <li><b>One reference frame:</b> a common positional and photometric standard across all three surveys.</li>
+    <li><b>Open to the community:</b> models, code and joint data products served through IPAC and IRSA.</li>
   </ul>
-  <div class="note">Updates JSP I and II from “in press” to published. Removes the broken SurveyGizmo PDF link. Add the JAISP arXiv/ADS link and final title once available.</div>
+  <div class="note">Please confirm the Roman wording with the team before publication.</div>
+</div></section>
+
+<section id="resources"><div class="wrap">
+  <p class="eyebrow">Resources</p>
+  <h2>Papers and code</h2>
+  <ul class="pubs">
+    <li class="new">Hemmati et al. 2026, <i>JAISP: A Joint Rubin–Euclid Foundation Model for Cross-Instrument Source Detection and Astrometry</i>, submitted to ApJ <span class="tag">new</span></li>
+    <li class="new">Code and trained models: <a href="https://github.com/xoubish/JAISP">github.com/xoubish/JAISP</a> <span class="tag">new</span></li>
+    <li>Chary et al. 2020, <a href="https://arxiv.org/abs/2008.10663">JSP Final Report</a></li>
+    <li>Faisst et al. 2022, <a href="https://doi.org/10.3847/1538-4357/ac59b3">JSP I</a>, and Fajardo-Acosta et al. 2022, <a href="https://doi.org/10.3847/1538-4357/ac5a4f">JSP II</a>, ApJ</li>
+    <li>Astro2020 <a href="https://ui.adsabs.harvard.edu/abs/2019BAAS...51c..44C">science</a> and <a href="https://ui.adsabs.harvard.edu/abs/2019BAAS...51g.202C">technical</a> white papers (2019); Rhodes et al. 2017; Jain et al. 2015</li>
+  </ul>
+  <div class="note">Replaces the current Publications, Data Products, Meetings and News pages, which stop in 2022. Add the JAISP arXiv link when available.</div>
 </div></section>
 
 <section id="team"><div class="wrap">
   <p class="eyebrow">Team</p>
   <h2>People</h2>
-  <div class="tablewrap"><table>
-    <thead><tr><th>Name</th><th>Institution</th><th>Role</th></tr></thead>
-    <tbody>
-      <tr><td>Shoubaneh Hemmati</td><td>Caltech/IPAC</td><td>JAISP lead; machine learning, galaxy evolution</td></tr>
-      <tr><td>George Helou</td><td>Caltech/IPAC</td><td>[role]</td></tr>
-      <tr><td>Andreas Faisst</td><td>Caltech/IPAC</td><td>Extragalactic astrophysics, machine learning</td></tr>
-      <tr><td>Yu-Heng Lin</td><td>Caltech/IPAC</td><td>[role]</td></tr>
-      <tr><td>Rachel Akeson</td><td>Caltech/IPAC</td><td>[role]</td></tr>
-      <tr><td>C. Darren Dowell</td><td>JPL</td><td>[role]</td></tr>
-      <tr><td>Thomas Greene</td><td>Caltech/IPAC</td><td>[role]</td></tr>
-      <tr><td>David Shupe</td><td>Caltech/IPAC</td><td>[role]</td></tr>
-      <tr><td>Ian [surname]</td><td>[institution]</td><td>[role]</td></tr>
-    </tbody>
-  </table></div>
-  <p class="read">Original JSP study team: Ranga-Ram Chary, Sergio Fajardo-Acosta, Roberta Paladini, Ben Rusholme, Nathaniel Stickley and others; see the 2020 Final Report for the full list.</p>
-  <div class="note">Draft list from the JAISP paper author list. Team to confirm names, institutions and roles before sending.</div>
+  <p class="read">Shoubaneh Hemmati (lead), George Helou, Andreas Faisst, Yu-Heng Lin, Rachel Akeson, Darren Dowell, Thomas Greene, David Shupe, Ian [surname], with the original JSP team led by Ranga-Ram Chary. Caltech/IPAC and JPL.</p>
+  <div class="note">Team to confirm names before sending.</div>
 </div></section>
 
 <footer><div class="wrap">
-  <p>Joint Survey Processing is coordinated by IPAC at Caltech, with support from NASA. JAISP uses Rubin Observatory DP1 data and <i>Euclid</i> Q1 data accessed through IRSA.</p>
-  <p>Contact: [team contact address]</p>
+  <p>Joint Survey Processing is coordinated by IPAC at Caltech with support from NASA.</p>
 </div></footer>
