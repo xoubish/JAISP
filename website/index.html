@@ -43,6 +43,9 @@ section .wrap{padding-block:40px;display:grid;gap:18px;border-bottom:1px solid v
 figure{margin:0;display:grid;gap:8px}
 figure img{width:100%;height:auto;display:block;border:1px solid var(--rule);background:#fff}
 figcaption{font-size:.88rem;color:var(--muted);line-height:1.45}
+.hero .banner{margin-block:10px 6px}
+.hero .banner img{border:0;background:#000;border-radius:2px}
+.hero .banner figcaption{color:var(--band-muted)}
 ul{margin:0;padding-left:1.2em;display:grid;gap:6px}
 .bands svg{display:block;width:100%;height:auto}
 .bands-scroll{overflow-x:auto}
@@ -61,7 +64,11 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
 
 <header class="hero" id="top"><div class="wrap">
   <h1>Joint Survey Processing</h1>
-  <p class="sub">Combining Rubin, <i>Euclid</i> and Roman at the pixel level</p>
+  <p class="sub">Synthesizing the ultimate optical/infrared virtual telescope, pixel by pixel, with AI</p>
+  <figure class="banner">
+    <img src="img/banner.jpg" alt="A strip of sky in the Extended Chandra Deep Field South: sharp Euclid imaging on the left dissolves into a mosaic of learned tokens in the centre and emerges as deep Rubin imaging on the right">
+    <figcaption>A strip of the Extended Chandra Deep Field South seen by <i>Euclid</i> (left) and Rubin (right), joined through the learned JAISP representation (centre).</figcaption>
+  </figure>
   <p class="lede">Joint Survey Processing (JSP) is an IPAC initiative to analyze the Rubin, <i>Euclid</i> and Roman surveys together, pixel by pixel, so that the combined data are more precise and more reliable than any one survey alone. Its current phase, JAISP (Joint AI Survey Processing), uses machine learning trained directly on the survey images.</p>
 </div></header>
 
@@ -187,14 +194,15 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
 <section id="team"><div class="wrap">
   <h2>Team</h2>
   <div class="read">
-    <p>Rachel Akeson, Darren Dowell, Andreas Faisst, Thomas Greene, George Helou, Shoubaneh Hemmati, Yu-Heng (Ian) Lin and David Shupe, building on the original JSP study team led by Ranga-Ram Chary.</p>
+    <p>Rachel Akeson, Darren Dowell, Andreas Faisst, Thomas Greene, George Helou, Shoubaneh Hemmati, Yu-Heng (Ian) Lin and David Shupe.</p>
   </div>
   <div class="notes">
     <h3>Notes for IPAC editors (not page text)</h3>
     <ul>
       <li>This content replaces the Home, Science, Publications, Data Products, Team, Meetings and News pages of jsp.ipac.caltech.edu, and the text of the IPAC project page. Older news items can be archived.</li>
       <li>The blending figure is from the existing site. The blending figure is labelled "WFIRST R062"; please relabel as Roman if a source file is available.</li>
-      <li>The filter diagram is a suggested replacement for the stock hero image and can be redrawn in IPAC style.</li>
+      <li>The banner image (made from Rubin DP1 and <i>Euclid</i> Q1 data, full resolution available) replaces the current header background and stock image. The tagline updates the existing one on jsp.ipac.caltech.edu.</li>
+      <li>The filter diagram can be redrawn in IPAC style.</li>
       <li>The ten-band image and model diagram are from Hemmati et al. 2026; full-resolution files are available from the team.</li>
       <li>Add the arXiv link for Hemmati et al. 2026 when it is posted. Roman wording to be confirmed by the team.</li>
     </ul>
