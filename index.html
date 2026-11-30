@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Joint (AI) Survey Processing</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:ital,wght@0,400;0,600;0,700;1,400&display=swap">
+<style>
+/* Layout: institutional project page. Navy title band, white reading area, text beside figures, captions under figures. */
+:root{
+  --bg:#ffffff; --band:#1d3557; --band-fg:#ffffff; --band-muted:#c9d4e5;
+  --fg:#1e2430; --muted:#5b6475; --rule:#dde2ea; --link:#1a5b9c; --panel:#f4f6f9;
+  --accent:#f2c14e; --h2:#1d3557;
+  --font:"Source Sans 3","Helvetica Neue",Arial,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#12161d; --band:#1a2b44; --band-fg:#f1f4f8; --band-muted:#a9b6ca;
+  --fg:#e3e7ee; --muted:#9aa3b2; --rule:#2a3240; --link:#7fb3ea; --panel:#1a2029; --h2:#e3e7ee; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#12161d; --band:#1a2b44; --band-fg:#f1f4f8; --band-muted:#a9b6ca;
+  --fg:#e3e7ee; --muted:#9aa3b2; --rule:#2a3240; --link:#7fb3ea; --panel:#1a2029; --h2:#e3e7ee; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:var(--font);font-size:17px;line-height:1.6}
+a{color:var(--link)} a:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.wrap{max-width:1040px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1,h2,h3{text-wrap:balance;line-height:1.2;margin:0;font-weight:700}
+h1{font-size:clamp(2rem,4.5vw,2.8rem)}
+h2{font-size:1.55rem;color:var(--h2)}
+h3{font-size:1.1rem}
+p{margin:0}
+.draft{background:var(--panel);border-bottom:1px solid var(--rule);font-size:.9rem;color:var(--muted)}
+.draft .wrap{padding-block:8px}
+.hero{background:var(--band);color:var(--band-fg);margin-top:calc(-1 * env(safe-area-inset-top,0px));padding-top:env(safe-area-inset-top,0px)}
+.hero .wrap{padding-block:44px 40px;display:grid;gap:12px}
+.hero .sub{font-size:1.15rem;color:var(--band-muted)}
+.hero .lede{font-size:1.1rem}
+h1 .ai{color:var(--accent);font-weight:600}
+nav{border-bottom:1px solid var(--rule)}
+nav .wrap{display:flex;flex-wrap:wrap;gap:4px 24px;padding-block:10px}
+nav a{text-decoration:none;color:var(--muted);font-size:.95rem;font-weight:600} nav a:hover{color:var(--link)}
+section{scroll-margin-top:16px}
+section .wrap{padding-block:40px;display:grid;gap:18px;border-bottom:1px solid var(--rule)}
+.read{max-width:66ch;display:grid;gap:14px}
+.split{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:32px;align-items:start}
+@media (max-width:760px){.split{grid-template-columns:1fr}}
+figure{margin:0;display:grid;gap:8px}
+figure img{width:100%;height:auto;display:block;border:1px solid var(--rule);background:#fff}
+figcaption{font-size:.88rem;color:var(--muted);line-height:1.45}
+.hero .banner{margin-block:10px 6px}
+.hero .banner img{border:0;background:#000;border-radius:2px}
+.hero .banner figcaption{color:var(--band-muted)}
+.hero .banner img{display:block;width:100%;height:auto}
+.ledes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 36px}
+@media (max-width:760px){.ledes{grid-template-columns:1fr}}
+ul{margin:0;padding-left:1.2em;display:grid;gap:6px}
+.bands svg{display:block;width:100%;height:auto}
+.bands-scroll{overflow-x:auto}
+.bands-scroll svg{min-width:620px}
+.bands text{font-family:var(--font);fill:var(--muted);font-size:12px}
+.bands text.row{fill:var(--fg);font-size:13px;font-weight:600}
+.bands text.in{fill:#fff;font-size:11px;font-weight:600}
+.bands .axis{stroke:var(--muted);stroke-width:1}
+.refs{list-style:none;padding:0;display:grid;gap:8px}
+.notes{background:var(--panel);border:1px solid var(--rule);padding:16px 20px;font-size:.92rem;color:var(--muted)}
+.notes h3{color:var(--fg);margin-bottom:8px}
+.tablewrap{overflow-x:auto}
+table.team{border-collapse:collapse;width:100%}
+.team th,.team td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--rule);vertical-align:top}
+.team th{font-size:.85rem;color:var(--muted);font-weight:600;border-bottom:2px solid var(--rule)}
+.team td:first-child{font-weight:600;white-space:nowrap}
+footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
+</style>
+<style>body{margin:0} img{max-width:100%}</style>
+</head>
+<body>
+<div class="draft"><div class="wrap">Draft content for the updated <a href="https://jsp.ipac.caltech.edu/">JSP website</a> and <a href="https://www.ipac.caltech.edu/project/joint-survey-processing">IPAC project page</a>, prepared by the JAISP team for IPAC SELab.</div></div>
+
+<header class="hero" id="top"><div class="wrap">
+  <h1>Joint <span class="ai">(AI)</span> Survey Processing</h1>
+  <p class="sub">Combining Rubin, <i>Euclid</i> and Roman at the pixel level with AI</p>
+  <figure class="banner">
+    <img src="img/banner.jpg" alt="Artist's impression: a galaxy seen blurred by Rubin on the left and sharp by Euclid on the right, with pixels from both streaming into a glowing mosaic of learned features at the centre">
+    <figcaption>Artist's impression of JAISP, built from real data: the same galaxy as seen by Rubin (left) and <i>Euclid</i> (right), with pixels from both surveys flowing into the model's learned representation of that field (centre).</figcaption>
+  </figure>
+  <p class="lede"><b>Joint AI Survey Processing (JAISP)</b> is the successor of Joint Survey Processing (JSP), an IPAC-led initiative that made the case for analyzing the Rubin, <i>Euclid</i> and Roman surveys together, pixel by pixel, so that the combined data are more precise and more reliable than any one survey alone. JAISP turns that vision into a working system: a foundation model trained directly on Rubin and <i>Euclid</i> images, already delivering joint detections and positions on public data.</p>
+</div></header>
+
+<nav aria-label="Sections"><div class="wrap">
+  <a href="#pixels">Why pixel level</a>
+  <a href="#ai">The AI approach</a>
+  <a href="#resources">Publications &amp; code</a>
+  <a href="#science">Science &amp; outlook</a>
+  <a href="#team">Team</a>
+</div></nav>
+
+<section id="pixels"><div class="wrap">
+  <h2>Why combine surveys at the pixel level</h2>
+  <div class="split">
+    <div class="read">
+      <p>Cosmology has entered a regime where its hardest questions are limited by systematic errors rather than by the number of galaxies measured. Rubin, <i>Euclid</i> and Roman observe the same sky from 0.3 to 2.3&nbsp;µm, and together they can calibrate and cross-check one another in ways no single survey can.</p>
+      <p>Matching catalogs is not enough. At Rubin's depth a large fraction of faint galaxies overlap their neighbours in ground-based images; space imaging from <i>Euclid</i> and Roman resolves them. And small positional offsets between surveys bias any photometry measured across them. Both effects propagate into weak-lensing shapes and photometric redshifts, the core measurements of dark-energy cosmology.</p>
+      <p>Joint processing therefore starts from the pixels, and from a common astrometric and photometric reference across the surveys: the <em>concordance frame</em>. It involves three steps: astrometrically aligning the images, modelling each instrument's point-spread function, and separating blended sources to measure consistent, PSF-matched photometry in every band.</p>
+      <p>With JAISP, astrometric alignment and joint source detection are complete (Hemmati et al. 2026, submitted), and the photometry stage is in preparation (Lin et al.).</p>
+    </div>
+    <figure>
+      <img src="img/blending.jpg" alt="The same group of galaxies seen by Roman, Euclid VIS, Rubin 10-year r band and a single Rubin visit, with source outlines overlaid">
+      <figcaption>The same group of galaxies at different resolutions and depths. Sources that are separate in Roman (top left) and <i>Euclid</i> (top right) images blend together in Rubin images (bottom). Combining the data at the pixel level lets the sharp space images guide measurements in the deep ground-based images.</figcaption>
+    </figure>
+  </div>
+  <figure class="bands">
+    <div class="bands-scroll" role="img" aria-label="Wavelength coverage of Rubin ugrizy, Euclid VIS Y J H and Roman WFI filters from 0.3 to 2.3 microns">
+    <svg viewBox="0 0 900 210" xmlns="http://www.w3.org/2000/svg">
+      <text class="row" x="40" y="22">Rubin · ground · 0.2″ pixels · ~0.7″ seeing</text>
+      <rect x="48" y="30" width="33" height="22" fill="#5b4bb0"/><text class="in" x="60" y="45">u</text>
+      <rect x="81" y="30" width="61" height="22" fill="#2f6fbf"/><text class="in" x="108" y="45">g</text>
+      <rect x="142" y="30" width="58" height="22" fill="#2f8a5f"/><text class="in" x="168" y="45">r</text>
+      <rect x="200" y="30" width="53" height="22" fill="#c1503a"/><text class="in" x="223" y="45">i</text>
+      <rect x="253" y="30" width="41" height="22" fill="#a33a58"/><text class="in" x="270" y="45">z</text>
+      <rect x="294" y="30" width="53" height="22" fill="#82304e"/><text class="in" x="317" y="45">y</text>
+      <text class="row" x="40" y="78"><tspan font-style="italic">Euclid</tspan> · space · 0.1″ pixels · 0.16″ resolution</text>
+      <rect x="134" y="86" width="160" height="22" fill="#2f8a5f"/><text class="in" x="200" y="101">VIS</text>
+      <rect x="306" y="86" width="90" height="22" fill="#a33a58"/><text class="in" x="347" y="101">Y</text>
+      <rect x="396" y="86" width="144" height="22" fill="#82304e"/><text class="in" x="464" y="101">J</text>
+      <rect x="540" y="86" width="205" height="22" fill="#5e2440"/><text class="in" x="638" y="101">H</text>
+      <text class="row" x="40" y="134">Roman · space · 0.11″ pixels</text>
+      <g fill-opacity=".45" stroke="#7a8496" stroke-dasharray="3 3">
+        <rect x="114" y="142" width="114" height="22" fill="#2f8a5f"/><rect x="229" y="142" width="69" height="22" fill="#c1503a"/>
+        <rect x="298" y="142" width="82" height="22" fill="#a33a58"/><rect x="380" y="142" width="102" height="22" fill="#a33a58"/>
+        <rect x="483" y="142" width="122" height="22" fill="#82304e"/><rect x="606" y="142" width="110" height="22" fill="#5e2440"/>
+        <rect x="716" y="142" width="143" height="22" fill="#5e2440"/>
+      </g>
+      <line class="axis" x1="40" y1="180" x2="880" y2="180"/>
+      <g class="axis"><line x1="40" y1="176" x2="40" y2="184"/><line x1="122" y1="176" x2="122" y2="184"/><line x1="327" y1="176" x2="327" y2="184"/><line x1="532" y1="176" x2="532" y2="184"/><line x1="737" y1="176" x2="737" y2="184"/></g>
+      <text x="32" y="199">0.3</text><text x="114" y="199">0.5</text><text x="319" y="199">1.0</text><text x="524" y="199">1.5</text><text x="729" y="199">2.0</text><text x="790" y="199">wavelength (µm)</text>
+    </svg>
+    </div>
+    <figcaption>Filter coverage of the three surveys. Rubin provides depth in the optical from the ground; <i>Euclid</i> and Roman provide sharp optical and near-infrared imaging from space.</figcaption>
+  </figure>
+</div></section>
+
+<section id="ai"><div class="wrap">
+  <h2>The AI approach</h2>
+  <div class="split">
+    <div class="read">
+      <p>Combining surveys pixel by pixel means handling different resolutions, pixel sizes, noise and point-spread functions all at once. Doing this with classical pipelines, one hand-built algorithm per measurement, is a very large development and computing effort.</p>
+      <p>JAISP takes a complementary approach. A <em>foundation model</em> is trained once, without labels, to learn how the same sky appears to every instrument: it is shown all bands of a region with one hidden, and learns to predict the missing one. The resulting representation is then frozen and reused by small, inexpensive networks, one per measurement.</p>
+      <p>Classical methods remain essential: they provide the benchmarks and the understanding needed to validate a learned system. Every JAISP measurement is tested against the survey pipelines and against sources injected into real images.</p>
+    </div>
+    <figure>
+      <img src="img/tenband.jpg" alt="One region of sky in ten bands: Rubin u g r i z y and Euclid VIS Y J H">
+      <figcaption>One region of the Extended Chandra Deep Field South in the ten bands JAISP learns from: Rubin <i>ugrizy</i> (gold labels) and <i>Euclid</i> VIS, <i>Y</i>, <i>J</i>, <i>H</i> (blue labels). Note the difference in sharpness and noise between instruments.</figcaption>
+    </figure>
+  </div>
+  <figure>
+    <img src="img/architecture.jpg" alt="JAISP model: ten-band input, self-supervised pretraining by reconstructing a hidden band, and frozen features feeding detection, astrometry, photometry, shape and redshift heads">
+    <figcaption>The JAISP model. Rubin and <i>Euclid</i> images are combined into one shared representation by learning to reconstruct a hidden band (top). The representation is then frozen and used by separate networks for each measurement (bottom).</figcaption>
+  </figure>
+</div></section>
+
+<section id="resources"><div class="wrap">
+  <h2>Publications and code</h2>
+  <ul class="refs">
+    <li>Hemmati, S., et al. 2026, <a href="https://arxiv.org/abs/2611.31204">JAISP: A Joint Rubin–Euclid Foundation Model for Cross-Instrument Source Detection and Astrometry</a>, submitted to ApJ (arXiv:2611.31204)</li>
+    <li>JAISP v1.0 code, trained weights and catalogs: <a href="https://github.com/xoubish/JAISP">github.com/xoubish/JAISP</a>, archived at <a href="https://doi.org/10.5281/zenodo.23598660">doi:10.5281/zenodo.23598660</a></li>
+    <li>Fajardo-Acosta, S., et al. 2022, ApJ, 930, 71, <a href="https://doi.org/10.3847/1538-4357/ac5a4f">Joint Survey Processing II: stellar proper motions in COSMOS</a></li>
+    <li>Faisst, A., et al. 2022, ApJ, 929, 66, <a href="https://doi.org/10.3847/1538-4357/ac59b3">Joint Survey Processing I: compact oddballs in COSMOS</a></li>
+    <li>Chary, R., et al. 2020, <a href="https://arxiv.org/abs/2008.10663">Joint Survey Processing of Euclid, Rubin and Roman: Final Report</a></li>
+    <li>Chary, R., et al. 2019, Astro2020 <a href="https://ui.adsabs.harvard.edu/abs/2019BAAS...51c..44C">science</a> and <a href="https://ui.adsabs.harvard.edu/abs/2019BAAS...51g.202C">technical</a> white papers</li>
+    <li>Rhodes, J., et al. 2017, ApJS, 233, 21, <a href="https://ui.adsabs.harvard.edu/abs/2017ApJS..233...21R">Scientific synergy between LSST and Euclid</a></li>
+    <li>Jain, B., et al. 2015, <a href="https://arxiv.org/abs/1501.07897">The whole is greater than the sum of the parts</a></li>
+  </ul>
+</div></section>
+
+<section id="science"><div class="wrap">
+  <h2>Science and outlook</h2>
+  <div class="split">
+    <div class="read">
+      <h3>Science enabled</h3>
+      <p>A deeper, deblended census with consistent positions and fluxes in every band improves measurements across astrophysics:</p>
+      <ul>
+        <li>Dark energy from weak gravitational lensing and photometric redshifts</li>
+        <li>The Hubble constant from strong-lensing time delays</li>
+        <li>The most distant galaxies and the epoch of reionization</li>
+        <li>Stellar proper motions and Galactic structure, to magnitudes far beyond <i>Gaia</i></li>
+        <li>Microlensing by free-floating planets and stellar-mass black holes</li>
+        <li>Orbits and composition of Solar System objects</li>
+      </ul>
+    </div>
+    <div class="read">
+      <h3>Looking ahead</h3>
+      <p>JAISP is moving from a deep-field demonstration toward a common joint view of all three surveys:</p>
+      <ul>
+        <li>Complete the measurement set: photometry, shapes and redshifts from the same representation.</li>
+        <li>Retrain on the larger and deeper Rubin and <i>Euclid</i> data releases as they arrive.</li>
+        <li>Add Roman as a third survey, starting with the deep fields that all three observe.</li>
+        <li>Extend the concordance frame from positions to photometry, across Rubin, <i>Euclid</i> and Roman.</li>
+        <li>Keep releasing models, code and joint data products to the community.</li>
+      </ul>
+    </div>
+  </div>
+</div></section>
+
+<section id="team"><div class="wrap">
+  <h2>Team</h2>
+  <div class="tablewrap"><table class="team">
+    <thead><tr><th>Name</th><th>Institution</th><th>Expertise / role</th></tr></thead>
+    <tbody>
+      <tr><td>George Helou</td><td>Caltech/IPAC</td><td>Asteroids, star formation</td></tr>
+      <tr><td>Rachel Akeson</td><td>Caltech/IPAC</td><td></td></tr>
+      <tr><td>Darren Dowell</td><td>JPL</td><td></td></tr>
+      <tr><td>Andreas Faisst</td><td>Caltech/IPAC</td><td>Extragalactic astrophysics and machine learning</td></tr>
+      <tr><td>Thomas Greene</td><td>Caltech/IPAC</td><td></td></tr>
+      <tr><td>Shoubaneh Hemmati</td><td>Caltech/IPAC</td><td>Extragalactic astrophysics, AI, cosmology</td></tr>
+      <tr><td>Yu-Heng (Ian) Lin</td><td>Caltech/IPAC</td><td></td></tr>
+      <tr><td>David Shupe</td><td>Caltech/IPAC</td><td></td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<footer><div class="wrap">
+  <p>Joint Survey Processing is a collaborative effort coordinated by IPAC, with support from NASA, DOE and NSF, and participation by the survey projects, NASA science centers, DOE laboratories and the community at large.</p>
+  <p>Related IPAC pages: <a href="https://www.ipac.caltech.edu/project/euclid"><i>Euclid</i> NASA Science Center at IPAC (ENSCI)</a> · <a href="https://www.ipac.caltech.edu/project/roman">Roman at IPAC</a> · <a href="https://www.ipac.caltech.edu/project/rubin">Rubin at IPAC</a></p>
+</div></footer>
+
+</body>
+</html>
