@@ -52,6 +52,11 @@ figcaption{font-size:.88rem;color:var(--muted);line-height:1.45}
 .hero .banner{margin-block:10px 6px}
 .hero .banner img{border:0;background:#000;border-radius:2px}
 .hero .banner figcaption{color:var(--band-muted)}
+.trip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.trip div{position:relative}
+.trip img{display:block;width:100%;height:auto}
+.trip span{position:absolute;left:8px;bottom:8px;padding:2px 8px;background:rgba(0,0,0,.6);color:#fff;font-size:.85rem;font-weight:600}
+@media (max-width:560px){.trip{gap:4px}.trip span{font-size:.68rem;left:4px;bottom:4px;padding:1px 5px}}
 ul{margin:0;padding-left:1.2em;display:grid;gap:6px}
 .bands svg{display:block;width:100%;height:auto}
 .bands-scroll{overflow-x:auto}
@@ -82,10 +87,14 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
 
 <header class="hero" id="top"><div class="wrap">
   <h1>Joint <span class="ai">(AI)</span> Survey Processing</h1>
-  <p class="sub">Synthesizing the ultimate optical/infrared virtual telescope, pixel by pixel, with AI</p>
+  <p class="sub">Combining Rubin, <i>Euclid</i> and Roman at the pixel level with AI</p>
   <figure class="banner">
-    <img src="img/banner.jpg" alt="A strip of sky in the Extended Chandra Deep Field South: sharp Euclid imaging on the left dissolves into a mosaic of learned tokens in the centre and emerges as deep Rubin imaging on the right">
-    <figcaption>A strip of the Extended Chandra Deep Field South seen by <i>Euclid</i> (left) and Rubin (right), joined through the learned JAISP representation (centre).</figcaption>
+    <div class="trip">
+      <div><img src="img/banner_rubin.jpg" alt="A spiral galaxy and its neighbours in Rubin imaging, blurred by the atmosphere"><span>Rubin</span></div>
+      <div><img src="img/banner_jaisp.jpg" alt="The same field as a grid of learned JAISP features, with each galaxy standing out in colour"><span>JAISP learned representation</span></div>
+      <div><img src="img/banner_euclid.jpg" alt="The same spiral galaxy in sharp Euclid imaging, showing spiral arms"><span><i>Euclid</i></span></div>
+    </div>
+    <figcaption>The same galaxies in the Extended Chandra Deep Field South as seen by Rubin (left) and <i>Euclid</i> (right), and as the JAISP model represents them after learning from both (centre; each square is one learned feature vector, coloured by its three main components).</figcaption>
   </figure>
   <p class="lede"><b>Joint Survey Processing (JSP)</b> was an IPAC-led initiative that made the case for analyzing the Rubin, <i>Euclid</i> and Roman surveys together, pixel by pixel, so that the combined data are more precise and more reliable than any one survey alone.</p>
   <p class="lede"><b>Joint AI Survey Processing (JAISP)</b> is its successor. It turns that vision into a working system: a foundation model trained directly on Rubin and <i>Euclid</i> images, already delivering joint detections and positions on public data.</p>
@@ -94,10 +103,8 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
 <nav aria-label="Sections"><div class="wrap">
   <a href="#pixels">Why pixel level</a>
   <a href="#ai">The AI approach</a>
-  <a href="#status">Where we are</a>
-  <a href="#science">Science</a>
-  <a href="#future">Looking ahead</a>
   <a href="#resources">Publications &amp; code</a>
+  <a href="#science">Science &amp; outlook</a>
   <a href="#team">Team</a>
 </div></nav>
 
@@ -164,53 +171,6 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
   </figure>
 </div></section>
 
-<section id="status"><div class="wrap">
-  <h2>Where we are</h2>
-  <div class="read">
-    <p>The first JAISP model is trained on the public Rubin Data Preview 1 and <i>Euclid</i> Quick Release 1 images of the Extended Chandra Deep Field South. Its first results (Hemmati et al. 2026):</p>
-  </div>
-  <div class="stats">
-    <div class="stat"><b>≈0.3 mag</b><span>deeper point-source detection from ten bands together than from <i>Euclid</i> VIS alone</span></div>
-    <div class="stat"><b>50 → 6–10 mas</b><span>median position offsets between bands, bringing every band to VIS-quality astrometry</span></div>
-    <div class="stat"><b>9–10 mas</b><span>coherent offset measured between the Rubin and <i>Euclid</i> reference frames: a first concordance map</span></div>
-    <div class="stat"><b>No retraining</b><span>needed on a second <i>Euclid</i> Deep Field: the model transfers to new sky without measurable loss</span></div>
-  </div>
-  <ul class="status">
-    <li><span class="tag done">Released</span><span><b>Foundation model, detection and astrometry.</b> Code, trained weights and catalogs with per-band positions for two deep fields are public (v1.0). The model runs on a laptop CPU; no GPU is required.</span></li>
-    <li><span class="tag">In development</span><span><b>Photometry.</b> Deblended fluxes in all ten bands from the same representation, benchmarked against the survey pipelines and injected sources.</span></li>
-    <li><span class="tag">In development</span><span><b>Spectroscopy.</b> Using the learned image representation to separate overlapping spectra in <i>Euclid</i> slitless grism data.</span></li>
-    <li><span class="tag">Planned</span><span><b>Shapes and redshifts</b>, completing the measurement set that cosmology needs.</span></li>
-  </ul>
-</div></section>
-
-<section id="science"><div class="wrap">
-  <h2>Science enabled</h2>
-  <div class="read">
-    <p>A deeper, deblended census with consistent positions and fluxes in every band improves measurements across astrophysics, including:</p>
-    <ul>
-      <li>Dark energy from weak gravitational lensing and photometric redshifts</li>
-      <li>The Hubble constant from strong-lensing time delays</li>
-      <li>The most distant galaxies and the epoch of reionization</li>
-      <li>Stellar proper motions and Galactic structure, to magnitudes far beyond <i>Gaia</i></li>
-      <li>Microlensing by free-floating planets and stellar-mass black holes</li>
-      <li>Orbits and composition of Solar System objects</li>
-    </ul>
-  </div>
-</div></section>
-
-<section id="future"><div class="wrap">
-  <h2>Looking ahead</h2>
-  <div class="read">
-    <p>JAISP is moving from a deep-field demonstration toward a common joint view of all three surveys:</p>
-    <ul>
-      <li>Retrain on the larger and deeper Rubin and <i>Euclid</i> data releases as they arrive.</li>
-      <li>Add Roman as a third survey, starting with the deep fields that all three observe.</li>
-      <li>Extend the concordance frame from positions to photometry, across Rubin, <i>Euclid</i> and Roman.</li>
-      <li>Keep releasing models, code and joint data products to the community.</li>
-    </ul>
-  </div>
-</div></section>
-
 <section id="resources"><div class="wrap">
   <h2>Publications and code</h2>
   <ul class="refs">
@@ -225,6 +185,35 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
   </ul>
 </div></section>
 
+<section id="science"><div class="wrap">
+  <h2>Science and outlook</h2>
+  <div class="split">
+    <div class="read">
+      <h3>Science enabled</h3>
+      <p>A deeper, deblended census with consistent positions and fluxes in every band improves measurements across astrophysics:</p>
+      <ul>
+        <li>Dark energy from weak gravitational lensing and photometric redshifts</li>
+        <li>The Hubble constant from strong-lensing time delays</li>
+        <li>The most distant galaxies and the epoch of reionization</li>
+        <li>Stellar proper motions and Galactic structure, to magnitudes far beyond <i>Gaia</i></li>
+        <li>Microlensing by free-floating planets and stellar-mass black holes</li>
+        <li>Orbits and composition of Solar System objects</li>
+      </ul>
+    </div>
+    <div class="read">
+      <h3>Looking ahead</h3>
+      <p>JAISP is moving from a deep-field demonstration toward a common joint view of all three surveys:</p>
+      <ul>
+        <li>Complete the measurement set: photometry, shapes and redshifts from the same representation.</li>
+        <li>Retrain on the larger and deeper Rubin and <i>Euclid</i> data releases as they arrive.</li>
+        <li>Add Roman as a third survey, starting with the deep fields that all three observe.</li>
+        <li>Extend the concordance frame from positions to photometry, across Rubin, <i>Euclid</i> and Roman.</li>
+        <li>Keep releasing models, code and joint data products to the community.</li>
+      </ul>
+    </div>
+  </div>
+</div></section>
+
 <section id="team"><div class="wrap">
   <h2>Team</h2>
   <div class="read">
@@ -236,7 +225,7 @@ footer .wrap{padding-block:28px;font-size:.9rem;color:var(--muted)}
       <li>The project is now JAISP; the page title becomes "Joint (AI) Survey Processing". JSP is described as the earlier initiative.</li>
       <li>This content replaces the Home, Science, Publications, Data Products, Team, Meetings and News pages of jsp.ipac.caltech.edu, and the text of the IPAC project page. Older news items can be archived.</li>
       <li>The blending figure is from the existing site. The blending figure is labelled "WFIRST R062"; please relabel as Roman if a source file is available.</li>
-      <li>The banner image (made from Rubin DP1 and <i>Euclid</i> Q1 data, full resolution available) replaces the current header background and stock image. The tagline updates the existing one on jsp.ipac.caltech.edu.</li>
+      <li>The three banner panels (made from Rubin DP1 and <i>Euclid</i> Q1 data and the JAISP model, full resolution available) replace the current header background and stock image.</li>
       <li>The filter diagram can be redrawn in IPAC style.</li>
       <li>The ten-band image and model diagram are from Hemmati et al. 2026; full-resolution files are available from the team.</li>
       <li>Add the arXiv link for Hemmati et al. 2026 when it is posted.</li>
