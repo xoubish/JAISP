@@ -42,8 +42,14 @@ def main():
     ap.add_argument("--wandb", action="store_true")
     ap.add_argument("--eval-every", type=int, default=50, help="held-out evaluation + figures every N iterations")
     ap.add_argument("--tag", default="")
+    ap.add_argument("--lr-schedule", default="cosine", choices=["const", "cosine"],
+                    help="cosine: linear warm-up then cosine decay of every group's lr to --lr-min-frac")
+    ap.add_argument("--warmup", type=int, default=20)
+    ap.add_argument("--lr-min-frac", type=float, default=0.03)
+    ap.add_argument("--checkpoint", action="store_true", help="per-node gradient checkpointing (less GPU memory, ~1.5x time)")
     args = ap.parse_args()
     dev = args.device
+    CubeFrame.checkpoint = args.checkpoint
     t0 = time.time()
     frames = [load_frame(BASE, d, "23", CALIB) for d in range(4)]
     skycat = sky_catalog(BASE)
@@ -98,6 +104,15 @@ def main():
     opt = torch.optim.Adam([{"params": model.head.parameters(), "lr": args.lr},
                             {"params": [model.log_scale, model.log_thr1, model.log_thr0, model.log_zp], "lr": 1e-2},
                             {"params": nuis, "lr": 1e-2}])
+
+    def lr_factor(it):
+        if args.lr_schedule == "const":
+            return 1.0
+        if it < args.warmup:
+            return (it + 1) / args.warmup
+        t = (it - args.warmup) / max(args.iters - args.warmup, 1)
+        return args.lr_min_frac + (1 - args.lr_min_frac) * 0.5 * (1 + np.cos(np.pi * min(t, 1.0)))
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_factor)
     hist = []
     print("reference per-source held-out maps:", args.ref_maps, "(exists)" if Path(args.ref_maps).exists() else "(not yet; loaded when it appears)", flush=True)
     tsrc = [dict(ra=s["ra"], dec=s["dec"], H=s["mags"].get("H", 99.0)) for s in frames[rd]["cat"] if s["id"] in targets]
@@ -182,13 +197,13 @@ def main():
         reg = 10.0 * ((model.log_thr1[2:] - 2 * model.log_thr1[1:-1] + model.log_thr1[:-2]) ** 2).sum() \
             + 10.0 * ((model.log_thr0[2:] - 2 * model.log_thr0[1:-1] + model.log_thr0[:-2]) ** 2).sum()
         reg.backward()
-        opt.step()
+        opt.step(); sched.step()
         hist.append(tot)
         dt = time.time() - t1
         if it % 10 == 0 or it == args.iters - 1:
             print(f"it {it:4d} loss {tot:.4f} (grism, anchor per frame {[(round(x, 3), round(y, 3)) for x, y in parts]}) {dt:.1f}s/it", flush=True)
         if run is not None:
-            run.log({"train/loss": tot, "train/sec_per_it": dt, **{f"train/grism_chi2_{cf.key}": p[0] for cf, p in zip(train, parts)},
+            run.log({"train/loss": tot, "train/sec_per_it": dt, "train/lr_head": opt.param_groups[0]["lr"], **{f"train/grism_chi2_{cf.key}": p[0] for cf, p in zip(train, parts)},
                      **{f"train/anchor_chi2_{cf.key}": p[1] for cf, p in zip(train, parts)},
                      "calib/log_scale": float(model.log_scale), **{f"calib/zp_{b}": float(model.log_zp[i]) for i, b in enumerate("YJH")}}, step=it)
         if args.eval_every and it > 0 and it % args.eval_every == 0:

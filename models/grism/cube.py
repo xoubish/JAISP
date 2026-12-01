@@ -25,6 +25,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint
 from scipy.ndimage import gaussian_filter
 from scipy.interpolate import RegularGridInterpolator, BSpline
 
@@ -102,6 +103,8 @@ class SEDHead(nn.Module):
 # per-frame precomputation
 # --------------------------------------------------------------------------- #
 class CubeFrame:
+    checkpoint = False   # per-node gradient checkpointing in disperse (set True for tall row bands)
+
     def __init__(self, fr, det, mosaic, rows, kernel_npz, O=3, cell=256, lam_step=6.7, nlam0=16, margin=14,
                  device="cpu", feat_mode="bilinear"):
         self.fr = fr; self.key = fr["dither"]; self.det = det; self.O = O; self.device = device
@@ -275,16 +278,27 @@ class CubeFrame:
                 hh = (y1 - y0) + sp["ky"] - 1; ww = (x1 - x0) + sp["kx"] - 1
                 if oy >= out.shape[0] or ox >= out.shape[1] or oy + hh <= 0 or ox + ww <= 0:
                     continue
-                Wreg = (Vg[:, y0:y1, x0:x1][:, None] * a_f[None, :, y0:y1, x0:x1] * phi).reshape(G * a_f.shape[0], y1 - y0, x1 - x0) \
-                    if not raw_W else (Vg[:, y0:y1, x0:x1] * phi)[:, None].expand(-1, 1, -1, -1).reshape(G, y1 - y0, x1 - x0)
                 T = torch.cat([self._kernel(sp, v) for v in vals], 0)   # (G*K, ky, kx)
                 s = (hh, ww)
-                fW = torch.fft.rfft2(Wreg, s=s); fT = torch.fft.rfft2(T, s=s)
-                res = torch.fft.irfft2((fW * fT).sum(0), s=s)
+                if raw_W:
+                    Wreg = (Vg[:, y0:y1, x0:x1] * phi)[:, None].expand(-1, 1, -1, -1).reshape(G, y1 - y0, x1 - x0)
+                    res = torch.fft.irfft2((torch.fft.rfft2(Wreg, s=s) * torch.fft.rfft2(T, s=s)).sum(0), s=s)
+                elif self.checkpoint and torch.is_grad_enabled():
+                    # recompute the (G*K, hh, ww) FFT intermediates in backward: memory ~ one node instead of all nodes
+                    res = torch.utils.checkpoint.checkpoint(_node_conv, Vg[:, y0:y1, x0:x1], a_f[:, y0:y1, x0:x1], phi, T, s,
+                                                            use_reentrant=False)
+                else:
+                    res = _node_conv(Vg[:, y0:y1, x0:x1], a_f[:, y0:y1, x0:x1], phi, T, s)
                 # paste with clipping
                 ty0, tx0 = max(oy, 0), max(ox, 0); ty1, tx1 = min(oy + hh, out.shape[0]), min(ox + ww, out.shape[1])
                 out[ty0:ty1, tx0:tx1] += res[ty0 - oy:ty1 - oy, tx0 - ox:tx1 - ox]
         return out.reshape(self.r1 - self.r0, O, 2040).sum(1)
+
+
+def _node_conv(Vsl, asl, phi, T, s):
+    """one node: (VIS x SED coefficient x hat weight) convolved with the per-(group, basis) dispersion kernels, summed."""
+    Wreg = (Vsl[:, None] * asl[None] * phi).reshape(-1, Vsl.shape[1], Vsl.shape[2])
+    return torch.fft.irfft2((torch.fft.rfft2(Wreg, s=s) * torch.fft.rfft2(T, s=s)).sum(0), s=s)
 
 
 def mosaic_has(mosaic, fx, fy):

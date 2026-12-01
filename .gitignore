@@ -101,3 +101,8 @@ release/*.zip
 # grism decontamination data (copied from the Euclid cluster)
 data/sir_edff/
 experiments/grism/products/
+
+# grism run outputs: only curated figures in experiments/grism/figs/ are tracked
+experiments/grism/*.png
+experiments/grism/cube_figs/
+experiments/grism/log_*.txt
