@@ -1,9 +1,11 @@
 """Image-conditioned emission-line finder in the 2D grism frames.
 
 For every catalogue source and every dither:
-  1. continuum is removed from the frame with a running median along the dispersion direction;
+  1. predicted zeroth-order blobs of all catalogue sources are masked, and pixels on bright or
+     fast-changing continuum (trace ends, neighbour edges) are down-weighted;
   2. the source's own VIS image (blurred by the NISP-S kernel, rebinned to detector pixels) is used as a
-     matched filter, evaluated along the source's first-order trace -> line flux and error per wavelength;
+     matched filter, evaluated along the source's first-order trace -> flux and error per wavelength,
+     and the continuum is removed with a running median along the trace;
   3. dithers are combined in wavelength (the only place where a real line of THIS source agrees between
      the two dispersion directions and the tilted traces).
 
@@ -16,7 +18,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import gaussian_filter, map_coordinates, median_filter
+from scipy.ndimage import gaussian_filter, map_coordinates, maximum_filter1d, median_filter, minimum_filter1d
 from scipy.signal import fftconvolve
 from scipy.spatial import cKDTree
 
@@ -33,12 +35,37 @@ KERNEL = REPO / "experiments/grism/nisps_kernel_fit_kfit2.npz"
 TH = 7                      # template half-size [det px]
 
 
-def continuum_subtract(sci, bad, width):
-    """Running median along x (dispersion), ignoring nothing: bad pixels are first filled with the row-local median."""
+def continuum_1d(f, ok, width):
+    """Running median of f along the trace (invalid samples interpolated over)."""
+    if ok.sum() < 20:
+        return np.zeros_like(f)
+    x = np.arange(len(f))
+    g = np.interp(x, x[ok], f[ok])
+    return median_filter(g, width, mode="nearest")
+
+
+def structure_variance(sci, bad, fgrad=0.5, flevel=0.03):
+    """Extra variance where the continuum under a pixel is bright or changes quickly along the dispersion
+    (trace ends, edges of tilted neighbour traces, unmasked blobs).  The continuum is a 15-px running median,
+    so emission lines themselves do not raise it."""
     s = np.where(bad, np.nan, sci)
-    fill = median_filter(np.nan_to_num(s), size=(1, 9))
-    s = np.where(bad, fill, s)
-    return s - median_filter(s, size=(1, width), mode="nearest")
+    s = np.where(bad, median_filter(np.nan_to_num(s), size=(1, 9)), s)
+    c = median_filter(s, size=(1, 15), mode="nearest")
+    rng = maximum_filter1d(c, 21, axis=1) - minimum_filter1d(c, 21, axis=1)
+    return (fgrad * rng) ** 2 + (flevel * c) ** 2
+
+
+def zeroth_order_mask(shape, cat, hmax, pad):
+    """True on the predicted zeroth-order blobs of all catalogue sources brighter than hmax."""
+    m = np.zeros(shape, bool)
+    for s in cat:
+        h = s["mags"].get("H", 99.0)
+        if s["bb0"] is None or h > hmax:
+            continue
+        p = pad + int(2 * max(0.0, 19.0 - h))            # bigger blobs for bright sources
+        x0, y0 = np.floor(s["bb0"][0]).astype(int) - p; x1, y1 = np.ceil(s["bb0"][1]).astype(int) + p + 1
+        m[max(y0, 0):max(y1, 0), max(x0, 0):max(x1, 0)] = True
+    return m
 
 
 def det_template(vis_blur, wcs, geo, det, ra, dec, others_xy, radius_as, sub=3):
@@ -70,8 +97,10 @@ def psf_template(sig_px):
     return t / t.sum()
 
 
-def filter_trace(R, ivar, tr, T):
-    """Matched filter of template T along trace positions tr (L, 2): returns num, den (L,), NaN off-detector."""
+def filter_trace(R, ivar, tr, T, medwidth):
+    """Matched filter of template T along trace positions tr (L, 2), continuum removed along the trace
+    (all traces of a frame are parallel, so this also removes neighbours' continua in tilted dithers).
+    Returns num, den (L,), NaN off-detector."""
     L = len(tr); num = np.full(L, np.nan); den = np.full(L, np.nan)
     on = (tr[:, 0] > TH + 1) & (tr[:, 0] < R.shape[1] - TH - 2) & (tr[:, 1] > TH + 1) & (tr[:, 1] < R.shape[0] - TH - 2)
     if on.sum() < 20:
@@ -81,7 +110,11 @@ def filter_trace(R, ivar, tr, T):
     r = R[y0:y1, x0:x1]; w = ivar[y0:y1, x0:x1]
     N = fftconvolve(r * w, T[::-1, ::-1], mode="same"); D = fftconvolve(w, (T ** 2)[::-1, ::-1], mode="same")
     c = [tr[on, 1] - y0, tr[on, 0] - x0]
-    num[on] = map_coordinates(N, c, order=1); den[on] = np.maximum(map_coordinates(D, c, order=1), 0)
+    n_ = map_coordinates(N, c, order=1); d_ = np.maximum(map_coordinates(D, c, order=1), 0)
+    ok = d_ > 0.3 * np.median(d_[d_ > 0]) if (d_ > 0).any() else d_ > 0     # drop samples that are mostly masked
+    f = np.where(ok, n_ / np.where(ok, d_, 1.0), 0.0)
+    f = f - continuum_1d(f, ok, medwidth)
+    num[on] = np.where(ok, f * d_, np.nan); den[on] = np.where(ok, d_, np.nan)
     return num, den
 
 
@@ -92,6 +125,8 @@ def main():
     ap.add_argument("--hmax", type=float, default=24.0)
     ap.add_argument("--medwidth", type=int, default=61, help="continuum running-median width [det px]")
     ap.add_argument("--radius", type=float, default=1.5, help="template radius [arcsec]")
+    ap.add_argument("--z0mag", type=float, default=22.0, help="mask zeroth orders of sources brighter than this H")
+    ap.add_argument("--z0pad", type=int, default=3)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--tag", default="_det23")
     args = ap.parse_args()
@@ -109,11 +144,13 @@ def main():
     frames = {}; cats = {}
     for d in dith:
         fr = load_frame(BASE, d, args.det, CALIB)
-        fr["R"] = continuum_subtract(fr["sci"], fr["bad"], args.medwidth)
-        fr["ivar"] = np.where(fr["bad"], 0.0, 1.0 / fr["var"])
+        full = catalog_for_frame(fr, sky)
+        z0 = zeroth_order_mask(fr["sci"].shape, full, args.z0mag, args.z0pad)
+        fr["R"] = fr["sci"]
+        fr["ivar"] = np.where(fr["bad"] | z0, 0.0, 1.0 / (fr["var"] + structure_variance(fr["sci"], fr["bad"])))
         frames[d] = fr
-        cats[d] = {s["id"]: s for s in catalog_for_frame(fr, sky) if s["bb1"] is not None}
-        print(f"dither {d} {fr['grism']} tilt {fr['tilt']}: {len(cats[d])} first-order traces", flush=True)
+        cats[d] = {s["id"]: s for s in full if s["bb1"] is not None}
+        print(f"dither {d} {fr['grism']} tilt {fr['tilt']}: {len(cats[d])} first-order traces, zeroth-order mask {z0.mean():.3f}", flush=True)
 
     ids = sorted(set().union(*[set(c) for c in cats.values()]))
     info = {i: next(cats[d][i] for d in dith if i in cats[d]) for i in ids}
@@ -140,7 +177,7 @@ def main():
             T = det_template(vis_blur, wcs, fr["geo"], args.det, s["ra"], s["dec"], nb, args.radius)
             has_vis[k] |= T is not None
             for m, tt in enumerate((T if T is not None else Tpsf, Tpsf)):
-                num[m, k, a], den[m, k, a] = filter_trace(fr["R"], fr["ivar"], tr, tt)
+                num[m, k, a], den[m, k, a] = filter_trace(fr["R"], fr["ivar"], tr, tt, args.medwidth)
         if k % 500 == 0:
             print(f"  {k}/{n} ({time.time() - t0:.0f}s)", flush=True)
     out = REPO / f"experiments/grism/line_finder{args.tag}.npz"
