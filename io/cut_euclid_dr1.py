@@ -25,6 +25,15 @@ Depth. Over the Euclid deep fields the bucket holds two kinds of MER tile:
 --survey picks which set to cut from, so the same Rubin tiles can be paired
 with deep-depth or wide-depth Euclid imaging.
 
+Alignment. By default the box is cut straight out of the MER mosaic, so the
+tile keeps the MER pixel grid. Each MER tile and each Rubin tract has its own
+tangent point, so away from the equator the two grids are rotated against each
+other (up to ~1 deg in EDF-S, i.e. >1" across a tile). --align-rubin instead
+resamples the mosaic once (cubic spline) onto the Rubin tile's own grid at
+half the Rubin pixel size, with the Q1 convention euclid_px = 2*rubin_px + 30.5
+(a 30 px margin on every side), so Rubin pixel r covers Euclid pixels 2r+30
+and 2r+31 exactly. The rms map is resampled bilinearly.
+
 Usage:
     python io/cut_euclid_dr1.py --survey deep \
         --rubin-dir data/rubin_tiles_edfs_b_dp2 \
@@ -149,6 +158,104 @@ def _box(data, ix, iy):
     return out
 
 
+MARGIN = (CUTOUT_PX - 2 * 512) / 2 + 0.5   # euclid_px = 2 * rubin_px + MARGIN
+PAD = 8
+
+
+def rubin_grid_wcs(rubin_hdr: dict) -> WCS:
+    """Rubin tile WCS re-sampled at half the pixel size with the tile margin."""
+    w = WCS(rubin_hdr)
+    out = w.deepcopy()
+    out.wcs.crpix = 2.0 * (w.wcs.crpix - 1.0) + MARGIN + 1.0
+    out.wcs.cd = w.wcs.cd / 2.0
+    return out
+
+
+def _resample(data, xs, ys, order):
+    """Interpolate `data` (2-D mosaic, memmapped) at mosaic pixel coords xs, ys.
+    Pixels outside the mosaic or touching non-finite input come back NaN."""
+    from scipy.ndimage import map_coordinates, binary_dilation
+    ny, nx = data.shape
+    x0 = int(np.floor(xs.min())) - PAD; x1 = int(np.ceil(xs.max())) + PAD + 1
+    y0 = int(np.floor(ys.min())) - PAD; y1 = int(np.ceil(ys.max())) + PAD + 1
+    sub = np.full((y1 - y0, x1 - x0), np.nan, dtype=np.float32)
+    cx0, cx1, cy0, cy1 = max(x0, 0), min(x1, nx), max(y0, 0), min(y1, ny)
+    if cx1 > cx0 and cy1 > cy0:
+        sub[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0] = data[cy0:cy1, cx0:cx1]
+    bad = ~np.isfinite(sub)
+    coords = np.array([ys - y0, xs - x0])
+    out = map_coordinates(np.where(bad, 0.0, sub), coords, order=order, mode="constant", cval=0.0)
+    if bad.any():
+        bad = binary_dilation(bad, iterations=2 if order > 1 else 1)
+        hit = map_coordinates(bad.astype(np.float32), coords, order=1, mode="constant", cval=1.0) > 0
+        out[hit] = np.nan
+    return out.astype(np.float32)
+
+
+def cut_mosaic_aligned(task):
+    name, m, tiles, out_dir, native, overwrite, rubin_dir = task
+    tiles = [t for t in tiles
+             if overwrite or not (out_dir / f"{t[0]}_euclid.npz").exists()]
+    if not tiles:
+        return name, 0
+    opened = {}
+    for kind in ("sci", "rms"):
+        for b, f in m[kind].items():
+            hdul = fits.open(f, memmap=True)
+            hdr = hdul[0].header
+            opened[(kind, b)] = (hdul, WCS(hdr), float(hdr["MAGZERO"]))
+    yy, xx = np.mgrid[0:CUTOUT_PX, 0:CUTOUT_PX].astype(np.float64)
+    n = 0
+    for tile_id, ra, dec, _, _ in tiles:
+        with np.load(rubin_dir / f"{tile_id}.npz", allow_pickle=True) as r:
+            wt = rubin_grid_wcs(r["wcs_hdr"].item())
+        sky_ra, sky_dec = wt.all_pix2world(xx, yy, 0)
+        hdr_str = wt.to_header_string()
+        pscale = np.float64(np.mean(proj_plane_pixel_scales(wt)) * 3600.0)
+        save = {
+            "ra_center": np.float64(ra), "dec_center": np.float64(dec),
+            "tile_id": np.bytes_(tile_id), "euclid_tile_id": np.str_(f"TILE{name}"),
+            "aligned_to": np.str_("rubin_tile_grid"),
+        }
+        coords = {}
+        for b in BANDS:
+            if ("sci", b) not in opened:
+                continue
+            hdul, w, zp = opened[("sci", b)]
+            key = (tuple(w.wcs.crpix), tuple(w.wcs.crval))
+            if key not in coords:
+                coords[key] = w.all_world2pix(sky_ra, sky_dec, 0)
+            xs, ys = coords[key]
+            scale = np.float32(1.0 if native else 10 ** (-0.4 * (zp - ZP_OUT)))
+            save[f"img_{b}"] = _resample(hdul[0].data, xs, ys, 3) * scale
+            save[f"wcs_{b}"] = hdr_str
+            save[f"pixel_scale_{b}"] = pscale
+            save[f"magzero_{b}"] = np.float64(zp)
+            if ("rms", b) in opened:
+                rhdul, _, rzp = opened[("rms", b)]
+                rscale = np.float32(1.0 if native else 10 ** (-0.4 * (rzp - ZP_OUT)))
+                rms = _resample(_SanitizedRms(rhdul[0].data), xs, ys, 1)
+                save[f"var_{b}"] = (rms * rscale) ** 2
+        tmp = out_dir / f".{tile_id}_euclid.tmp.npz"
+        np.savez_compressed(tmp, **save)
+        os.replace(tmp, out_dir / f"{tile_id}_euclid.npz")
+        n += 1
+    for hdul, _, _ in opened.values():
+        hdul.close()
+    return name, n
+
+
+class _SanitizedRms:
+    """View of an rms mosaic whose slices come back with bad values as NaN."""
+
+    def __init__(self, data):
+        self.data = data
+        self.shape = data.shape
+
+    def __getitem__(self, key):
+        return sanitize_rms(self.data[key])
+
+
 def cut_mosaic(task):
     name, m, tiles, out_dir, native, overwrite = task
     tiles = [t for t in tiles
@@ -203,9 +310,14 @@ def main():
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--microjy", action="store_true", help="rescale to microJy (ZP 23.9) instead of native units")
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--align-rubin", action="store_true",
+                    help="resample onto the Rubin tile grid (needs --rubin-dir with the tile NPZs)")
     args = ap.parse_args()
     if not (args.rubin_dir or args.tile_table):
         ap.error("give --rubin-dir or --tile-table")
+
+    if args.align_rubin and not args.rubin_dir:
+        ap.error("--align-rubin needs --rubin-dir")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -221,9 +333,13 @@ def main():
 
     tasks = [(name, {k: mosaics[name][k] for k in ("sci", "rms")}, tiles,
               out_dir, not args.microjy, args.overwrite) for name, tiles in jobs.items()]
+    worker = cut_mosaic
+    if args.align_rubin:
+        worker = cut_mosaic_aligned
+        tasks = [t + (Path(args.rubin_dir),) for t in tasks]
     t0, done = time.time(), 0
     with Pool(args.workers) as pool:
-        for i, (name, n) in enumerate(pool.imap_unordered(cut_mosaic, tasks)):
+        for i, (name, n) in enumerate(pool.imap_unordered(worker, tasks)):
             done += n
             print(f"  [{i + 1}/{len(tasks)}] TILE{name}: {n} written "
                   f"(total {done}, {time.time() - t0:.0f}s)", flush=True)

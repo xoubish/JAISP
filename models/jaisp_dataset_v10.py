@@ -130,6 +130,35 @@ class JAISPDatasetV10(Dataset):
 
         print(f"JAISPDatasetV10: scanning {len(tile_ids)} tiles...")
         self.tiles: List[Dict] = []
+        # Optional scan cache (env JAISP_SCAN_CACHE = a JSON path). The scan decompresses every
+        # tile (~0.2 s each), which is ~25 min for several thousand tiles; the cache is reused
+        # only if it was written for the same directories, cuts and tile list.
+        import json
+        cache_path = os.environ.get("JAISP_SCAN_CACHE")
+        cache_key = {
+            "rubin_dir": os.path.realpath(rubin_dir), "euclid_dir": os.path.realpath(euclid_dir),
+            "load_euclid": bool(load_euclid), "min_rubin_bands": self.min_rubin_bands,
+            "finite_frac_thresh": self.finite_frac_thresh, "n_files": len(tile_ids),
+        }
+        if cache_path and os.path.exists(cache_path):
+            with open(cache_path) as fh:
+                cached = json.load(fh)
+            if cached.get("key") == cache_key:
+                # the cache holds band availability only; paths are rebuilt from the
+                # directories given now, so it works from any working directory
+                for t in cached["tiles"]:
+                    ep = os.path.join(euclid_dir, f"{t['tile_id']}_euclid.npz")
+                    self.tiles.append({
+                        "tile_id": t["tile_id"],
+                        "rubin_path": os.path.join(rubin_dir, f"{t['tile_id']}.npz"),
+                        "euclid_path": ep if os.path.exists(ep) else None,
+                        "avail_rubin": t["avail_rubin"],
+                        "avail_euclid": t["avail_euclid"],
+                    })
+                if not os.path.exists(self.tiles[0]["rubin_path"]):
+                    raise FileNotFoundError(self.tiles[0]["rubin_path"])
+                print(f"  loaded scan cache {cache_path}")
+                tile_ids = []
         for tid in tile_ids:
             rp = os.path.join(rubin_dir, f"{tid}.npz")
             ep = os.path.join(euclid_dir, f"{tid}_euclid.npz")
@@ -144,6 +173,13 @@ class JAISPDatasetV10(Dataset):
                 "avail_rubin": avail_r,
                 "avail_euclid": avail_e,
             })
+
+        if cache_path and tile_ids and self.tiles:
+            tmp = f"{cache_path}.{os.getpid()}.tmp"
+            with open(tmp, "w") as fh:
+                json.dump({"key": cache_key, "tiles": [
+                    {k: t[k] for k in ("tile_id", "avail_rubin", "avail_euclid")} for t in self.tiles]}, fh)
+            os.replace(tmp, cache_path)
 
         if not self.tiles:
             raise FileNotFoundError(
@@ -291,6 +327,30 @@ def collate_v10(batch: List[Dict]) -> List[Dict]:
 # Sampling pipeline
 # ============================================================
 
+def trim_euclid_to_rubin(sample: Dict, scale_ratio: int = 2) -> Dict:
+    """Trim the Euclid bands to the Rubin tile footprint.
+
+    Euclid tiles carry a margin around the Rubin tile (1084 vs 2*512 px). The
+    encoder resizes every stream onto one fused grid, so whole tiles must cover
+    the same sky: feeding the untrimmed Euclid tile squeezes it ~6% relative to
+    Rubin and shifts sources radially by up to 3" at the tile edge.
+    """
+    rubin = sample.get("rubin", {})
+    euclid = sample.get("euclid", {})
+    if not rubin or not euclid:
+        return sample
+    _, H_r, W_r = next(iter(rubin.values()))["image"].shape
+    trimmed = {}
+    for band, data in euclid.items():
+        _, H_e, W_e = data["image"].shape
+        h, w = min(H_e, H_r * scale_ratio), min(W_e, W_r * scale_ratio)
+        y0, x0 = (H_e - h) // 2, (W_e - w) // 2
+        trimmed[band] = {k: data[k][:, y0:y0 + h, x0:x0 + w].contiguous() for k in ("image", "rms")}
+    out = dict(sample)
+    out["euclid"] = trimmed
+    return out
+
+
 def random_crop_sample(
     sample: Dict,
     crop_size_rubin: int,
@@ -300,7 +360,8 @@ def random_crop_sample(
 
     Crop origin is chosen in Rubin pixel coordinates; Euclid bands are cropped
     at the corresponding angular region using the 2:1 scale ratio
-    (Rubin 0.2"/px → Euclid 0.1"/px).
+    (Rubin 0.2"/px → Euclid 0.1"/px), allowing for the margin by which the
+    Euclid tile is larger than the Rubin tile.
     """
     rubin = sample.get("rubin", {})
     euclid = sample.get("euclid", {})
@@ -329,8 +390,12 @@ def random_crop_sample(
     cropped_euclid = {}
     for band, data in euclid.items():
         _, H_e, W_e = data["image"].shape
-        x0_ec = min(x0_e, max(0, W_e - cs_e))
-        y0_ec = min(y0_e, max(0, H_e - cs_e))
+        # Euclid tiles are wider than the Rubin tile (1084 vs 2*512 px) and
+        # centred on it, so Rubin pixel r sits at Euclid pixel 2*r + margin.
+        mx = max(0, (W_e - W_r * scale_ratio) // 2)
+        my = max(0, (H_e - H_r * scale_ratio) // 2)
+        x0_ec = min(x0_e + mx, max(0, W_e - cs_e))
+        y0_ec = min(y0_e + my, max(0, H_e - cs_e))
         cs_ex = min(cs_e, W_e - x0_ec)
         cs_ey = min(cs_e, H_e - y0_ec)
         cropped_euclid[band] = {

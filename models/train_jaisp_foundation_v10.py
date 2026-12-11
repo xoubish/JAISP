@@ -76,6 +76,7 @@ from jaisp_dataset_v10 import (  # noqa: E402
     adversarial_drop,
     collate_v10,
     random_crop_sample,
+    trim_euclid_to_rubin,
 )
 
 try:
@@ -199,6 +200,9 @@ class JAISPTrainerV10:
         core_l2_weight: float = 0.2,
         core_info_threshold: float = 0.5,
         input_compression: str = "clamp",
+        loss_weighting: str = "v10",
+        sky_floor: float = 0.03,
+        core_snr_threshold: float = 5.0,
         # Optimisation
         batch_size: int = 1,
         num_workers: int = 4,
@@ -216,6 +220,7 @@ class JAISPTrainerV10:
         n_extra_max: int = 2,
         # Validation / logging
         val_fraction: float = 0.05,
+        val_max_tiles: int = 50,
         vis_every_n_epochs: int = 2,
         wandb_project: str = "JAISP-Foundation-v10",
         wandb_name: str = None,
@@ -338,6 +343,9 @@ class JAISPTrainerV10:
                 core_l2_weight=core_l2_weight,
                 core_info_threshold=core_info_threshold,
                 input_compression=input_compression,
+                loss_weighting=loss_weighting,
+                sky_floor=sky_floor,
+                core_snr_threshold=core_snr_threshold,
             ).to(self.device)
         if self.distributed:
             self.model = DDP(
@@ -373,6 +381,8 @@ class JAISPTrainerV10:
                     "core_l2_weight": core_l2_weight,
                     "core_info_threshold": core_info_threshold,
             "input_compression": input_compression,
+                    "loss_weighting": loss_weighting, "sky_floor": sky_floor,
+                    "core_snr_threshold": core_snr_threshold,
                     "lr": lr, "weight_decay": weight_decay,
                     "epochs": epochs, "warmup_epochs": warmup_epochs,
                     "accum_steps": accum_steps,
@@ -419,6 +429,13 @@ class JAISPTrainerV10:
             "crop_size_rubin": crop_size_rubin,
             "seed": self.seed,
         }
+        self.config.update({
+            "loss_weighting": loss_weighting,
+            "sky_floor": sky_floor,
+            "core_snr_threshold": core_snr_threshold,
+        })
+        self.val_max_tiles = int(val_max_tiles)
+        self.val_metrics = {}
         self.best_val_loss = float("inf")
         self.global_step = 0
 
@@ -660,6 +677,9 @@ class JAISPTrainerV10:
                     "lr": self.optimizer.param_groups[0]["lr"],
                 })
 
+        if n_steps == 0:
+            # every sample was skipped (e.g. no tile could be read); never report this as loss 0
+            raise RuntimeError("no optimizer step was taken this epoch: every training sample was skipped")
         avg_loss = self._reduce_mean_stats(epoch_loss_total, n_steps)
         per_band = self._reduce_band_losses(band_losses)
         per_band_norm = self._reduce_band_losses(band_norm_losses) if band_norm_losses else {}
@@ -761,9 +781,14 @@ class JAISPTrainerV10:
         diag = {"hist": [], "bins": {}, "worst": [], "frac": []}
         val_rng = np.random.RandomState(0)
         n_seen = 0
+        max_tiles = self.val_max_tiles if self.val_max_tiles > 0 else len(self.val_indices)
+        # Unit-free source metric, independent of the loss definition: RMS error
+        # over RMS signal on target pixels with S/N > 5, pooled over tiles.
+        src_err = defaultdict(float)
+        src_sig = defaultdict(float)
         for sample_list in self.val_loader:
             for sample in sample_list:
-                if n_seen >= 50:
+                if n_seen >= max_tiles:
                     break
                 batch = self._prepare_batch(sample, val_rng, force_phase_b=sample.get("has_euclid", False))
                 if batch is None:
@@ -775,6 +800,11 @@ class JAISPTrainerV10:
                             tgt["band"], tgt["image"], tgt["rms"],
                         )
                     val_losses.append(float(out["loss"]))
+                    tn = out["target_norm"].float()
+                    src = tn > 5.0
+                    if src.any():
+                        src_err[tgt["band"]] += float(((out["pred"].float() - tn)[src] ** 2).sum())
+                        src_sig[tgt["band"]] += float((tn[src] ** 2).sum())
                     try:
                         self._accumulate_diagnostics(diag, eval_model, tgt, out)
                     except Exception as exc:
@@ -782,8 +812,15 @@ class JAISPTrainerV10:
                             print(f"[diag] disabled after error: {exc}")
                             diag["_warned"] = True
                 n_seen += 1
-            if n_seen >= 50:
+            if n_seen >= max_tiles:
                 break
+        self.val_metrics = {
+            f"val/src_err_frac_{b}": float(np.sqrt(src_err[b] / src_sig[b]))
+            for b in src_err if src_sig[b] > 0
+        }
+        if self.val_metrics:
+            # mean over bands so no single band (or bright star) sets the number
+            self.val_metrics["val/src_err_frac"] = float(np.mean(list(self.val_metrics.values())))
         try:
             self._log_diagnostics(diag)
         except Exception as exc:
@@ -802,7 +839,7 @@ class JAISPTrainerV10:
         raw_sample = None
         pool = None
         for tile_idx in self.val_indices[:25]:
-            candidate = self.val_dataset[tile_idx]
+            candidate = trim_euclid_to_rubin(self.val_dataset[tile_idx])
             candidate_pool = available_band_pool(candidate)
             if len(candidate_pool) < 2:
                 continue
@@ -1017,6 +1054,7 @@ class JAISPTrainerV10:
                         "val/loss": val_loss,
                         "val/best_loss": self.best_val_loss,
                     }
+                    log_dict.update(self.val_metrics)
                     for band, loss in train_metrics["per_band"].items():
                         log_dict[f"train/band_{band}"] = loss
                     for band, loss in train_metrics.get("per_band_norm", {}).items():
@@ -1026,6 +1064,7 @@ class JAISPTrainerV10:
                     f"Epoch {epoch+1:3d}/{self.epochs} | "
                     f"train {train_metrics['loss']:.4f} | "
                     f"val {val_loss:.4f}{'*' if is_best else ''}"
+                    f" | src_err {self.val_metrics.get('val/src_err_frac', float('nan')):.4f}"
                 )
                 if self.checkpoint_every_n_epochs > 0 and (epoch + 1) % self.checkpoint_every_n_epochs == 0:
                     self._save_checkpoint(epoch, "latest")
@@ -1077,6 +1116,12 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--charbonnier_eps", type=float, default=1e-3)
     p.add_argument("--core_l2_weight", type=float, default=0.2)
     p.add_argument("--core_info_threshold", type=float, default=0.5)
+    p.add_argument("--loss_weighting", type=str, default="v10", choices=["v10", "source"],
+                   help="'source': unit-free loss (no per-band rms multiplier, fixed sky floor, "
+                        "core term on target S/N > core_snr_threshold relative to the source signal)")
+    p.add_argument("--sky_floor", type=float, default=0.03,
+                   help="minimum pixel weight on blank sky for --loss_weighting source")
+    p.add_argument("--core_snr_threshold", type=float, default=5.0)
     p.add_argument("--input_compression", type=str, default="clamp",
                    choices=["clamp", "asinh50"],
                    help="v11: 'asinh50' replaces the hard S/N clamp with smooth compression")
@@ -1097,6 +1142,8 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--n_extra_max", type=int, default=2)
     # Validation / logging
     p.add_argument("--val_fraction", type=float, default=0.05)
+    p.add_argument("--val_max_tiles", type=int, default=50,
+                   help="validation tiles used per epoch (0 = all)")
     p.add_argument("--vis_every_n_epochs", type=int, default=2)
     p.add_argument("--wandb_project", default="JAISP-Foundation-v10")
     p.add_argument("--wandb_name", default=None)

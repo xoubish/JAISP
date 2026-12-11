@@ -82,6 +82,9 @@ def load_foundation(
             core_l2_weight=core_l2_weight,
             core_info_threshold=core_info_threshold,
             input_compression=input_compression,
+            loss_weighting=str(cfg.get('loss_weighting', 'v10')),
+            sky_floor=float(cfg.get('sky_floor', 0.03)),
+            core_snr_threshold=float(cfg.get('core_snr_threshold', 5.0)),
             **common_kwargs,
         )
     else:

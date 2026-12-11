@@ -95,7 +95,8 @@ class InformationMap(nn.Module):
         self.register_buffer("sobel_x", sx)
         self.register_buffer("sobel_y", sx.transpose(-1, -2).contiguous())
 
-    def forward(self, image: torch.Tensor, rms: torch.Tensor) -> torch.Tensor:
+    def raw(self, image: torch.Tensor, rms: torch.Tensor) -> torch.Tensor:
+        """Source weight in [0, 1] before any sky floor or normalisation."""
         x = image / (rms + 1e-10)
         snr_weight = torch.sigmoid((x.abs() - self.snr_threshold) * 2.0)
         gx = F.conv2d(x, self.sobel_x, padding=1)
@@ -103,7 +104,15 @@ class InformationMap(nn.Module):
         grad = torch.sqrt(gx ** 2 + gy ** 2 + 1e-10)
         grad_max = grad.amax(dim=(2, 3), keepdim=True) + 1e-10
         grad_weight = grad / grad_max
-        weights = torch.maximum(snr_weight, grad_weight * 0.5) ** 2
+        return torch.maximum(snr_weight, grad_weight * 0.5) ** 2
+
+    def with_fixed_floor(self, image: torch.Tensor, rms: torch.Tensor, floor: float) -> torch.Tensor:
+        """Source weights with a unit-independent sky floor, normalised to mean 1."""
+        weights = self.raw(image, rms).clamp(min=float(floor))
+        return weights / (weights.sum(dim=(2, 3), keepdim=True) + 1e-10) * (image.shape[2] * image.shape[3])
+
+    def forward(self, image: torch.Tensor, rms: torch.Tensor) -> torch.Tensor:
+        weights = self.raw(image, rms)
         mean_rms = rms.mean(dim=(2, 3), keepdim=True)
         adaptive_min = self.min_weight + torch.sigmoid(mean_rms - 1.0) * self.adaptive_floor_scale
         weights = weights.clamp(min=adaptive_min)
@@ -680,12 +689,25 @@ class JAISPFoundationV10(nn.Module):
         core_l2_weight: float = 0.5,
         core_info_threshold: float = 0.5,
         input_compression: str = "clamp",
+        loss_weighting: str = "v10",
+        sky_floor: float = 0.03,
+        core_snr_threshold: float = 5.0,
     ):
         super().__init__()
         self.band_names = list(band_names)
         self.band_to_idx = {b: i for i, b in enumerate(self.band_names)}
         self.rubin_concat = bool(rubin_concat)
         self.input_compression = str(input_compression)
+        # 'v10'   : per-band loss multiplied by the band's mean rms (native units),
+        #           rms-dependent sky floor, core = normalised info weight > threshold.
+        # 'source': unit-free. No rms multiplier, fixed sky floor, core = target
+        #           S/N > core_snr_threshold, and the core term is the unexplained
+        #           fraction of the source signal (so one bright star cannot swamp it).
+        self.loss_weighting = str(loss_weighting).lower()
+        if self.loss_weighting not in ("v10", "source"):
+            raise ValueError(f"loss_weighting must be 'v10' or 'source', got {loss_weighting!r}")
+        self.sky_floor = float(sky_floor)
+        self.core_snr_threshold = float(core_snr_threshold)
 
         self.loss_type = str(loss_type).lower()
         if self.loss_type not in ("l1", "charbonnier"):
@@ -729,6 +751,8 @@ class JAISPFoundationV10(nn.Module):
               f"({'symmetric concat fusion' if self.rubin_concat else 'mean fusion'})")
         print(f"  loss_type={self.loss_type}  charbonnier_eps={self.charbonnier_eps:g}  "
               f"core_l2_weight={self.core_l2_weight:g}  core_info_thr={self.core_info_threshold:g}")
+        print(f"  loss_weighting={self.loss_weighting}  sky_floor={self.sky_floor:g}  "
+              f"core_snr_thr={self.core_snr_threshold:g}")
         for stream in STREAM_ORDER:
             chs = decoder_stage_channels(stream_depths[stream], hidden_ch)
             print(f"  {stream} decoder channels: {chs}")
@@ -784,7 +808,12 @@ class JAISPFoundationV10(nn.Module):
         )
 
         target_norm = compress_snr(target_image / (target_rms + 1e-10), self.input_compression)
-        info_w = self.encoder.info_maps[target_band](target_image, target_rms)
+        source_mode = self.loss_weighting == "source"
+        info_map = self.encoder.info_maps[target_band]
+        if source_mode:
+            info_w = info_map.with_fixed_floor(target_image, target_rms, self.sky_floor)
+        else:
+            info_w = info_map(target_image, target_rms)
         pixel_diff = pred - target_norm
 
         if self.loss_type == "charbonnier":
@@ -793,14 +822,21 @@ class JAISPFoundationV10(nn.Module):
             per_pixel = pixel_diff.abs()
         pixel_loss = (info_w * per_pixel).mean()
 
-        if self.core_l2_weight > 0:
+        if self.core_l2_weight > 0 and source_mode:
+            core = (target_norm > self.core_snr_threshold).float()
+            signal = (core * target_norm * target_norm).sum().clamp(min=1.0)
+            core_loss = (core * pixel_diff * pixel_diff).sum() / signal
+        elif self.core_l2_weight > 0:
             high_info = (info_w > self.core_info_threshold).float()
             n_high = high_info.sum().clamp(min=1.0)
             core_loss = (high_info * pixel_diff * pixel_diff).sum() / n_high
         else:
             core_loss = pixel_diff.new_zeros(())
 
-        rms_weight = target_rms.mean().clamp(min=0.1)
+        if source_mode:
+            rms_weight = target_rms.new_ones(())
+        else:
+            rms_weight = target_rms.mean().clamp(min=0.1)
         loss = rms_weight * (pixel_loss + self.core_l2_weight * core_loss)
 
         return {
