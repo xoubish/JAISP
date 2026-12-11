@@ -203,6 +203,7 @@ class JAISPTrainerV10:
         loss_weighting: str = "v10",
         sky_floor: float = 0.03,
         core_snr_threshold: float = 5.0,
+        noise_aware: bool = False,
         # Optimisation
         batch_size: int = 1,
         num_workers: int = 4,
@@ -346,7 +347,22 @@ class JAISPTrainerV10:
                 loss_weighting=loss_weighting,
                 sky_floor=sky_floor,
                 core_snr_threshold=core_snr_threshold,
+                noise_aware=noise_aware,
             ).to(self.device)
+        if noise_aware:
+            # Reference noise per band = median rms over a sample of training tiles.
+            # Stored as model buffers, so checkpoints carry it (a resume overwrites this).
+            ref_rng = np.random.RandomState(self.seed + 7)
+            pick = ref_rng.choice(self.train_indices, size=min(200, len(self.train_indices)), replace=False)
+            acc = defaultdict(list)
+            for i in pick:
+                item = self.val_dataset[int(i)]
+                for band, v in {**item["rubin"], **item["euclid"]}.items():
+                    acc[band].append(float(v["rms"][:, ::4, ::4].median()))
+            rms_ref = {b: float(np.median(v)) for b, v in acc.items()}
+            base_model.set_rms_ref(rms_ref)
+            if self.is_main_process:
+                print("  rms_ref: " + ", ".join(f"{short_band_name(b)}={v:.4g}" for b, v in rms_ref.items()))
         if self.distributed:
             self.model = DDP(
                 base_model,
@@ -383,6 +399,7 @@ class JAISPTrainerV10:
             "input_compression": input_compression,
                     "loss_weighting": loss_weighting, "sky_floor": sky_floor,
                     "core_snr_threshold": core_snr_threshold,
+                    "noise_aware": bool(noise_aware),
                     "lr": lr, "weight_decay": weight_decay,
                     "epochs": epochs, "warmup_epochs": warmup_epochs,
                     "accum_steps": accum_steps,
@@ -433,6 +450,7 @@ class JAISPTrainerV10:
             "loss_weighting": loss_weighting,
             "sky_floor": sky_floor,
             "core_snr_threshold": core_snr_threshold,
+            "noise_aware": bool(noise_aware),
         })
         self.val_max_tiles = int(val_max_tiles)
         self.val_metrics = {}
@@ -1122,6 +1140,9 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--sky_floor", type=float, default=0.03,
                    help="minimum pixel weight on blank sky for --loss_weighting source")
     p.add_argument("--core_snr_threshold", type=float, default=5.0)
+    p.add_argument("--noise_aware", action="store_true",
+                   help="stems also see flux in fixed reference-noise units and the decoder "
+                        "predicts that flux; the loss converts it to S/N with the target rms")
     p.add_argument("--input_compression", type=str, default="clamp",
                    choices=["clamp", "asinh50"],
                    help="v11: 'asinh50' replaces the hard S/N clamp with smooth compression")
