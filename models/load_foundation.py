@@ -86,6 +86,8 @@ def load_foundation(
             sky_floor=float(cfg.get('sky_floor', 0.03)),
             core_snr_threshold=float(cfg.get('core_snr_threshold', 5.0)),
             noise_aware=bool(cfg.get('noise_aware', False)),
+            flux_inputs=bool(cfg.get('flux_inputs', False)),
+            obs_skip=bool(cfg.get('obs_skip', False)),
             **common_kwargs,
         )
     else:

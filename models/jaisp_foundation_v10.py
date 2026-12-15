@@ -157,8 +157,13 @@ class BandStem(nn.Module):
     """
 
     def __init__(self, out_channels: int = 64, clamp_min: float = -10.0, clamp_max: float = 100.0,
-                 compression: str = "clamp", noise_aware: bool = False):
+                 compression: str = "clamp", noise_aware: bool = False, flux_inputs: bool = False):
         super().__init__()
+        # flux_inputs: the stem sees NO signal-to-noise map. Its two channels are the
+        # flux in fixed reference-noise units (the same number for the same sky at any
+        # depth) and the log of the local noise level relative to that reference.
+        self.flux_inputs = bool(flux_inputs)
+        noise_aware = bool(noise_aware) or self.flux_inputs
         # noise_aware: add a second input channel, image / rms_ref, i.e. the flux
         # in units of a fixed per-band reference noise. image / rms alone is a
         # signal-to-noise map, which hides the flux scale whenever the depth
@@ -178,6 +183,11 @@ class BandStem(nn.Module):
         )
 
     def forward(self, image: torch.Tensor, rms: torch.Tensor) -> torch.Tensor:
+        if self.flux_inputs:
+            ref = self.rms_ref.to(image.dtype)
+            flux = compress_snr(image / ref, self.compression)
+            noise = torch.log2((rms / ref).clamp(min=1e-4)).clamp(-4.0, 8.0)
+            return self.net(torch.cat([flux, noise], dim=1))
         x = image / (rms + 1e-10)
         x = compress_snr(x, self.compression)
         if self.noise_aware:
@@ -383,8 +393,10 @@ class TargetDecoder(nn.Module):
         stage_channels: List[int],
         num_bands: int,
         blocks_per_stage: int = 2,
+        with_gate: bool = False,
     ):
         super().__init__()
+        self.with_gate = bool(with_gate)
         stages = []
         cur_ch = in_ch
         for out_ch in stage_channels:
@@ -397,6 +409,13 @@ class TargetDecoder(nn.Module):
             LayerNorm2d(cur_ch),
             nn.Conv2d(cur_ch, 1, kernel_size=1),
         )
+        if self.with_gate:
+            # per-pixel weight (logit) given to the observed target-band image when
+            # that band is part of the context (see JAISPFoundationV10.obs_skip)
+            self.gate_head = nn.Sequential(
+                LayerNorm2d(cur_ch),
+                nn.Conv2d(cur_ch, 1, kernel_size=1),
+            )
 
     def stage_sizes(self, bottleneck_hw: Tuple[int, int], target_hw: Tuple[int, int]) -> List[Tuple[int, int]]:
         cur_h, cur_w = bottleneck_hw
@@ -431,6 +450,8 @@ class TargetDecoder(nn.Module):
                 x = checkpoint(stage, x, band_idx, next_size, skip, use_reentrant=False)
             else:
                 x = stage(x, band_idx, next_size, skip=skip)
+        if self.with_gate:
+            return self.out_head(x), self.gate_head(x)
         return self.out_head(x)
 
 
@@ -500,11 +521,13 @@ class JAISPMixedEncoderV10(nn.Module):
         rubin_concat: bool = True,
         input_compression: str = "clamp",
         noise_aware: bool = False,
+        flux_inputs: bool = False,
     ):
         super().__init__()
         self.band_names = list(band_names)
         self.input_compression = str(input_compression)
-        self.noise_aware = bool(noise_aware)
+        self.flux_inputs = bool(flux_inputs)
+        self.noise_aware = bool(noise_aware) or self.flux_inputs
         self.stem_ch = stem_ch
         self.hidden_ch = hidden_ch
         self.fused_pixel_scale_arcsec = float(fused_pixel_scale_arcsec)
@@ -515,7 +538,8 @@ class JAISPMixedEncoderV10(nn.Module):
         self.stream_branch_depths = dict(stream_branch_depths)
 
         self.stems = nn.ModuleDict(
-            {b: BandStem(stem_ch, compression=input_compression, noise_aware=self.noise_aware)
+            {b: BandStem(stem_ch, compression=input_compression, noise_aware=self.noise_aware,
+                         flux_inputs=self.flux_inputs)
              for b in band_names})
         self.info_maps = nn.ModuleDict({b: InformationMap() for b in band_names})
 
@@ -705,8 +729,22 @@ class JAISPFoundationV10(nn.Module):
         sky_floor: float = 0.03,
         core_snr_threshold: float = 5.0,
         noise_aware: bool = False,
+        flux_inputs: bool = False,
+        obs_skip: bool = False,
     ):
         super().__init__()
+        # obs_skip: when the target band is itself in the context (a shallower or
+        # noisier observation of it), the output is a per-pixel blend
+        #   g * observed + (1 - g) * decoder prediction,   g = sigmoid(gate) in [0, 1],
+        # so a well-measured pixel can be passed through exactly instead of being
+        # re-synthesised by the network. Needs flux_inputs (output in flux units).
+        self.obs_skip = bool(obs_skip)
+        if self.obs_skip and not flux_inputs:
+            raise ValueError("obs_skip requires flux_inputs")
+        # flux_inputs: stems see flux in reference-noise units plus a noise-level
+        # channel, and no S/N map (see BandStem); implies noise_aware.
+        self.flux_inputs = bool(flux_inputs)
+        noise_aware = bool(noise_aware) or self.flux_inputs
         # noise_aware: stems also see the flux in fixed reference-noise units, and
         # the decoder predicts S/N at the reference depth (depth-independent); the
         # loss rescales it by rms_ref / (median rms of the target). See BandStem.
@@ -747,6 +785,7 @@ class JAISPFoundationV10(nn.Module):
             rubin_concat=self.rubin_concat,
             input_compression=self.input_compression,
             noise_aware=self.noise_aware,
+            flux_inputs=self.flux_inputs,
         )
 
         num_bands = len(self.band_names)
@@ -754,7 +793,7 @@ class JAISPFoundationV10(nn.Module):
             stream: TargetDecoder(
                 hidden_ch, hidden_ch,
                 decoder_stage_channels(stream_depths[stream], hidden_ch),
-                num_bands, blocks_per_stage,
+                num_bands, blocks_per_stage, with_gate=self.obs_skip,
             )
             for stream in STREAM_ORDER
         })
@@ -769,7 +808,7 @@ class JAISPFoundationV10(nn.Module):
               f"({'symmetric concat fusion' if self.rubin_concat else 'mean fusion'})")
         print(f"  loss_type={self.loss_type}  charbonnier_eps={self.charbonnier_eps:g}  "
               f"core_l2_weight={self.core_l2_weight:g}  core_info_thr={self.core_info_threshold:g}")
-        print(f"  noise_aware={self.noise_aware}")
+        print(f"  noise_aware={self.noise_aware}  flux_inputs={self.flux_inputs}  obs_skip={self.obs_skip}")
         print(f"  loss_weighting={self.loss_weighting}  sky_floor={self.sky_floor:g}  "
               f"core_snr_thr={self.core_snr_threshold:g}")
         for stream in STREAM_ORDER:
@@ -794,6 +833,11 @@ class JAISPFoundationV10(nn.Module):
             elif isinstance(m, (nn.LayerNorm, nn.GroupNorm)):
                 nn.init.ones_(m.weight)
                 nn.init.zeros_(m.bias)
+        if self.obs_skip:
+            # start every gate at 0.5 (zero logit) rather than a saturated random value
+            for dec in self.target_decoders.values():
+                nn.init.zeros_(dec.gate_head[1].weight)
+                nn.init.zeros_(dec.gate_head[1].bias)
 
     def encode(
         self,
@@ -831,6 +875,15 @@ class JAISPFoundationV10(nn.Module):
             target_image.shape[-2:], skip_maps=skip_maps,
         )
 
+        gate = None
+        if self.obs_skip:
+            pred, gate_logit = pred
+            if target_band in context_images:
+                ref = self.encoder.stems[target_band].rms_ref
+                obs = context_images[target_band].float() / ref.float()
+                gate = torch.sigmoid(gate_logit.float())
+                pred = gate * obs + (1.0 - gate) * pred.float()
+
         pred_flux = pred
         if self.noise_aware:
             # Decoder output is the S/N the pixel would have at the reference depth;
@@ -847,14 +900,29 @@ class JAISPFoundationV10(nn.Module):
                 # on the prediction would have no gradient, so it is left off there)
                 pred = compress_snr(pred, self.input_compression)
 
-        target_norm = compress_snr(target_image / (target_rms + 1e-10), self.input_compression)
+        if self.flux_inputs:
+            # Flux formulation: the target is the image over the SAME single sky noise
+            # level, so the decoder output (pred_flux_ref) is exactly flux / rms_ref
+            # at any brightness, with no per-pixel (source Poisson) noise folded in.
+            target_norm = compress_snr(target_image / (sky_rms + 1e-10).to(target_image.dtype),
+                                       self.input_compression)
+        else:
+            target_norm = compress_snr(target_image / (target_rms + 1e-10), self.input_compression)
         source_mode = self.loss_weighting == "source"
         info_map = self.encoder.info_maps[target_band]
         if source_mode:
             info_w = info_map.with_fixed_floor(target_image, target_rms, self.sky_floor)
         else:
             info_w = info_map(target_image, target_rms)
-        pixel_diff = pred - target_norm
+        pred_loss = pred
+        if self.obs_skip and self.input_compression == "clamp":
+            # The target is clipped to [-10, 100] but the passed-through observed
+            # flux is not: where the target sits on a clip limit, any prediction
+            # beyond that limit is consistent with it and must not be penalised
+            # (otherwise bright stars would push the gate away from the observation).
+            pred_loss = torch.where(target_norm >= 100.0, pred.clamp(max=100.0), pred)
+            pred_loss = torch.where(target_norm <= -10.0, pred_loss.clamp(min=-10.0), pred_loss)
+        pixel_diff = pred_loss - target_norm
 
         if self.loss_type == "charbonnier":
             per_pixel = torch.sqrt(pixel_diff * pixel_diff + self.charbonnier_eps ** 2)
@@ -883,6 +951,7 @@ class JAISPFoundationV10(nn.Module):
             "loss": loss,
             "pred": pred.detach(),
             "pred_flux_ref": pred_flux.detach(),
+            "gate": None if gate is None else gate.detach(),
             "target_norm": target_norm.detach(),
             "info_weights": info_w.detach(),
             "rms_weight": rms_weight.detach(),

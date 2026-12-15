@@ -124,6 +124,12 @@ class JAISPDatasetV10(Dataset):
         self.min_rubin_bands = int(min_rubin_bands)
         self.finite_frac_thresh = float(finite_frac_thresh)
         self.rng = np.random.RandomState(seed)
+        # Optional second Euclid tile set covering the same Rubin tiles at another
+        # (shallower) depth, set by the trainer. During training (augment=True) a
+        # sample also carries it, with probability p_euclid_alt, as "euclid_ctx":
+        # the trainer then feeds those as context while targets stay on the primary set.
+        self.euclid_dir_alt = None
+        self.p_euclid_alt = 0.0
 
         rubin_files = sorted(glob.glob(os.path.join(rubin_dir, "tile_x*_y*.npz")))
         tile_ids = [os.path.splitext(os.path.basename(p))[0] for p in rubin_files]
@@ -301,13 +307,31 @@ class JAISPDatasetV10(Dataset):
                     "rms":   torch.from_numpy(rms[None].copy()),
                 }
 
-        return {
+        out = {
             "tile_id":    tile["tile_id"],
             "rubin":      rubin_data,
             "euclid":     euclid_data,
             "has_euclid": bool(euclid_data),
             "aug_params": aug_params,
         }
+        if (euclid_data and self.augment and self.euclid_dir_alt
+                and self.rng.random() < self.p_euclid_alt):
+            alt = os.path.join(str(self.euclid_dir_alt), os.path.basename(tile["euclid_path"]))
+            ctx = {}
+            if os.path.exists(alt):
+                for band in euclid_data:
+                    try:
+                        img, rms = self._load_euclid_band(alt, band)
+                    except Exception:
+                        continue
+                    img = np.nan_to_num(img, nan=0.0)
+                    rms = np.maximum(np.nan_to_num(rms, nan=1.0), 1e-10)
+                    img, rms = self._apply_aug(img, rms, *aug_params)
+                    ctx[band] = {"image": torch.from_numpy(img[None].copy()),
+                                 "rms":   torch.from_numpy(rms[None].copy())}
+            if len(ctx) == len(euclid_data):
+                out["euclid_ctx"] = ctx
+        return out
 
     def get_band_names(self) -> List[str]:
         return ALL_BANDS
@@ -387,8 +411,7 @@ def random_crop_sample(
     x0_e = x0_r * scale_ratio
     y0_e = y0_r * scale_ratio
 
-    cropped_euclid = {}
-    for band, data in euclid.items():
+    def _crop_euclid(data):
         _, H_e, W_e = data["image"].shape
         # Euclid tiles are wider than the Rubin tile (1084 vs 2*512 px) and
         # centred on it, so Rubin pixel r sits at Euclid pixel 2*r + margin.
@@ -398,12 +421,14 @@ def random_crop_sample(
         y0_ec = min(y0_e + my, max(0, H_e - cs_e))
         cs_ex = min(cs_e, W_e - x0_ec)
         cs_ey = min(cs_e, H_e - y0_ec)
-        cropped_euclid[band] = {
+        return {
             "image": data["image"][:, y0_ec:y0_ec + cs_ey, x0_ec:x0_ec + cs_ex].contiguous(),
             "rms":   data["rms"][:, y0_ec:y0_ec + cs_ey, x0_ec:x0_ec + cs_ex].contiguous(),
         }
 
-    return {
+    cropped_euclid = {band: _crop_euclid(data) for band, data in euclid.items()}
+
+    out = {
         "tile_id": sample["tile_id"],
         "rubin": cropped_rubin,
         "euclid": cropped_euclid,
@@ -411,6 +436,10 @@ def random_crop_sample(
         "aug_params": sample.get("aug_params", (0, False, False)),
         "crop_origin_rubin": (x0_r, y0_r),
     }
+    if sample.get("euclid_ctx"):
+        # same sky window from the paired shallower Euclid tile set
+        out["euclid_ctx"] = {band: _crop_euclid(data) for band, data in sample["euclid_ctx"].items()}
+    return out
 
 
 def _phase_b_split(

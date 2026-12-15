@@ -186,6 +186,8 @@ class JAISPTrainerV10:
         self,
         rubin_dir: str,
         euclid_dir: str,
+        euclid_dir_alt: Optional[str] = None,
+        p_euclid_alt: float = 0.5,
         output_dir: str = "./checkpoints/jaisp_v10",
         # Architecture
         stem_ch: int = 64,
@@ -204,6 +206,11 @@ class JAISPTrainerV10:
         sky_floor: float = 0.03,
         core_snr_threshold: float = 5.0,
         noise_aware: bool = False,
+        flux_inputs: bool = False,
+        obs_skip: bool = False,
+        p_degrade: float = 0.0,
+        degrade_max: float = 4.0,
+        p_visible: float = 0.0,
         # Optimisation
         batch_size: int = 1,
         num_workers: int = 4,
@@ -307,7 +314,13 @@ class JAISPTrainerV10:
                 load_euclid=True,
                 seed=self.seed,
             )
-        # Validation must be deterministic and augmentation-free.
+        if euclid_dir_alt:
+            self.train_dataset.euclid_dir_alt = euclid_dir_alt
+            self.train_dataset.p_euclid_alt = float(p_euclid_alt)
+            if self.is_main_process:
+                print(f"Shallow-to-deep: {p_euclid_alt:.0%} of training samples take their Euclid "
+                      f"context from {euclid_dir_alt} (targets stay on {euclid_dir})")
+        # Validation must be deterministic and augmentation-free (always the primary euclid_dir).
         self.val_dataset = copy.deepcopy(self.train_dataset)
         self.val_dataset.augment = False
         self.val_dataset.rng = np.random.RandomState(self.seed)
@@ -348,8 +361,13 @@ class JAISPTrainerV10:
                 sky_floor=sky_floor,
                 core_snr_threshold=core_snr_threshold,
                 noise_aware=noise_aware,
+                flux_inputs=flux_inputs,
+                obs_skip=obs_skip,
             ).to(self.device)
-        if noise_aware:
+        self.p_degrade = float(p_degrade)
+        self.degrade_max = float(degrade_max)
+        self.p_visible = float(p_visible)
+        if noise_aware or flux_inputs:
             # Reference noise per band = median rms over a sample of training tiles.
             # Stored as model buffers, so checkpoints carry it (a resume overwrites this).
             ref_rng = np.random.RandomState(self.seed + 7)
@@ -399,7 +417,9 @@ class JAISPTrainerV10:
             "input_compression": input_compression,
                     "loss_weighting": loss_weighting, "sky_floor": sky_floor,
                     "core_snr_threshold": core_snr_threshold,
-                    "noise_aware": bool(noise_aware),
+                    "noise_aware": bool(noise_aware), "flux_inputs": bool(flux_inputs), "obs_skip": bool(obs_skip),
+                    "p_degrade": p_degrade, "degrade_max": degrade_max, "p_visible": p_visible,
+                    "euclid_dir_alt": euclid_dir_alt, "p_euclid_alt": p_euclid_alt,
                     "lr": lr, "weight_decay": weight_decay,
                     "epochs": epochs, "warmup_epochs": warmup_epochs,
                     "accum_steps": accum_steps,
@@ -451,6 +471,8 @@ class JAISPTrainerV10:
             "sky_floor": sky_floor,
             "core_snr_threshold": core_snr_threshold,
             "noise_aware": bool(noise_aware),
+            "flux_inputs": bool(flux_inputs),
+            "obs_skip": bool(obs_skip),
         })
         self.val_max_tiles = int(val_max_tiles)
         self.val_metrics = {}
@@ -564,6 +586,7 @@ class JAISPTrainerV10:
         sample: dict,
         rng: np.random.RandomState,
         force_phase_b: bool = False,
+        train: bool = False,
     ) -> Optional[dict]:
         """Random crop → Phase-B (cross-instrument) split → adversarial drop.
 
@@ -595,6 +618,8 @@ class JAISPTrainerV10:
 
         ctx_img = {b: v.unsqueeze(0).to(self.device) for b, v in split["context_images"].items()}
         ctx_rms = {b: v.unsqueeze(0).to(self.device) for b, v in split["context_rms"].items()}
+        if train:
+            self._shallow_context(sample, split, ctx_img, ctx_rms, rng)
         targets = [
             {
                 "band": t["band"],
@@ -604,6 +629,48 @@ class JAISPTrainerV10:
             for t in split["targets"]
         ]
         return {"ctx_img": ctx_img, "ctx_rms": ctx_rms, "targets": targets}
+
+    def _shallow_context(self, sample, split, ctx_img, ctx_rms, rng) -> None:
+        """Shallow-to-deep training: make the context shallower than the targets.
+
+        Targets are never touched (they stay at the full depth of the primary
+        tiles). The context is degraded in place, three ways:
+          * real pairs: Euclid context bands are replaced by the paired shallower
+            tile when the dataset supplied one (``euclid_ctx``);
+          * synthetic: each context band, with prob ``p_degrade``, gets Gaussian
+            noise added so that its rms grows by a factor drawn log-uniformly in
+            [1, degrade_max], and its rms map is scaled to match;
+          * visible target: with prob ``p_visible`` the target band itself joins
+            the context in a degraded form (paired shallow tile, or synthetic
+            noise of at least 1.5x), so the model also learns to denoise a band
+            it can see, not only to predict a hidden one.
+        """
+        def add_noise(img, rms, f):
+            return img + torch.randn_like(img) * rms * float(np.sqrt(f * f - 1.0)), rms * f
+
+        shallow = sample.get("euclid_ctx") or {}
+        for b in list(ctx_img):
+            if b in shallow:
+                ctx_img[b] = shallow[b]["image"].unsqueeze(0).to(self.device)
+                ctx_rms[b] = shallow[b]["rms"].unsqueeze(0).to(self.device)
+        if self.p_degrade > 0.0:
+            for b in list(ctx_img):
+                if rng.random() < self.p_degrade:
+                    f = float(np.exp(rng.uniform(0.0, np.log(self.degrade_max))))
+                    if f > 1.01:
+                        ctx_img[b], ctx_rms[b] = add_noise(ctx_img[b], ctx_rms[b], f)
+        if self.p_visible > 0.0 and rng.random() < self.p_visible:
+            for t in split["targets"]:
+                b = t["band"]
+                if b in ctx_img:
+                    continue
+                if b in shallow:
+                    ctx_img[b] = shallow[b]["image"].unsqueeze(0).to(self.device)
+                    ctx_rms[b] = shallow[b]["rms"].unsqueeze(0).to(self.device)
+                else:
+                    f = float(np.exp(rng.uniform(np.log(1.5), np.log(max(self.degrade_max, 1.6)))))
+                    ctx_img[b], ctx_rms[b] = add_noise(
+                        t["image"].unsqueeze(0).to(self.device), t["rms"].unsqueeze(0).to(self.device), f)
 
     # --- training loop -----------------------------------------------
 
@@ -630,7 +697,7 @@ class JAISPTrainerV10:
         )
         for sample_list in pbar:
             for sample in sample_list:
-                batch = self._prepare_batch(sample, self.rng)
+                batch = self._prepare_batch(sample, self.rng, train=True)
                 if batch is None:
                     continue
 
@@ -1008,7 +1075,10 @@ class JAISPTrainerV10:
 
     def load_checkpoint(self, path: str, weights_only: bool = False) -> int:
         ckpt = torch.load(path, map_location=self.device, weights_only=False)
-        self._raw_model().load_state_dict(ckpt["model"])
+        # a warm start may add new modules (e.g. the obs_skip gate heads)
+        missing, unexpected = self._raw_model().load_state_dict(ckpt["model"], strict=not weights_only)
+        if missing or unexpected:
+            print(f"  warm start: missing {list(missing)}  unexpected {list(unexpected)}")
         # Weights-only resume = warm-start a NEW training run from the loaded
         # weights: don't inherit the prior best_val_loss / step counter / epoch.
         if weights_only:
@@ -1116,6 +1186,9 @@ def build_argparser() -> argparse.ArgumentParser:
     )
     p.add_argument("--rubin_dir", required=True)
     p.add_argument("--euclid_dir", required=True)
+    p.add_argument("--euclid_dir_alt", default=None,
+                   help="second Euclid tile set (same Rubin tiles, other depth) mixed into training")
+    p.add_argument("--p_euclid_alt", type=float, default=0.5)
     p.add_argument("--output_dir", default="./checkpoints/jaisp_v10")
     p.add_argument("--resume", default=None)
     p.add_argument(
@@ -1143,6 +1216,18 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--noise_aware", action="store_true",
                    help="stems also see flux in fixed reference-noise units and the decoder "
                         "predicts that flux; the loss converts it to S/N with the target rms")
+    p.add_argument("--flux_inputs", action="store_true",
+                   help="stems see flux in fixed reference-noise units plus a noise-level channel "
+                        "instead of a signal-to-noise map (implies --noise_aware)")
+    p.add_argument("--obs_skip", action="store_true",
+                   help="when the target band is in the context, blend the observed image with the "
+                        "decoder prediction through a learned per-pixel gate (needs --flux_inputs)")
+    p.add_argument("--p_degrade", type=float, default=0.0,
+                   help="per context band, probability of adding noise during training")
+    p.add_argument("--degrade_max", type=float, default=4.0,
+                   help="largest factor by which added noise raises a context band's rms")
+    p.add_argument("--p_visible", type=float, default=0.0,
+                   help="probability that the target band also enters the context, degraded")
     p.add_argument("--input_compression", type=str, default="clamp",
                    choices=["clamp", "asinh50"],
                    help="v11: 'asinh50' replaces the hard S/N clamp with smooth compression")
