@@ -208,6 +208,9 @@ class JAISPTrainerV10:
         noise_aware: bool = False,
         flux_inputs: bool = False,
         obs_skip: bool = False,
+        ap_loss_weight: float = 0.0,
+        ap_loss_huber: float = 0.0,
+        obs_skip_smooth=(),
         p_degrade: float = 0.0,
         degrade_max: float = 4.0,
         p_visible: float = 0.0,
@@ -363,6 +366,9 @@ class JAISPTrainerV10:
                 noise_aware=noise_aware,
                 flux_inputs=flux_inputs,
                 obs_skip=obs_skip,
+                ap_loss_weight=ap_loss_weight,
+                ap_loss_huber=ap_loss_huber,
+                obs_skip_smooth=tuple(obs_skip_smooth or ()),
             ).to(self.device)
         self.p_degrade = float(p_degrade)
         self.degrade_max = float(degrade_max)
@@ -417,7 +423,7 @@ class JAISPTrainerV10:
             "input_compression": input_compression,
                     "loss_weighting": loss_weighting, "sky_floor": sky_floor,
                     "core_snr_threshold": core_snr_threshold,
-                    "noise_aware": bool(noise_aware), "flux_inputs": bool(flux_inputs), "obs_skip": bool(obs_skip),
+                    "noise_aware": bool(noise_aware), "flux_inputs": bool(flux_inputs), "obs_skip": bool(obs_skip), "ap_loss_weight": ap_loss_weight, "ap_loss_huber": ap_loss_huber, "obs_skip_smooth": list(obs_skip_smooth or ()),
                     "p_degrade": p_degrade, "degrade_max": degrade_max, "p_visible": p_visible,
                     "euclid_dir_alt": euclid_dir_alt, "p_euclid_alt": p_euclid_alt,
                     "lr": lr, "weight_decay": weight_decay,
@@ -473,6 +479,9 @@ class JAISPTrainerV10:
             "noise_aware": bool(noise_aware),
             "flux_inputs": bool(flux_inputs),
             "obs_skip": bool(obs_skip),
+            "ap_loss_weight": float(ap_loss_weight),
+            "ap_loss_huber": float(ap_loss_huber),
+            "obs_skip_smooth": list(obs_skip_smooth or ()),
         })
         self.val_max_tiles = int(val_max_tiles)
         self.val_metrics = {}
@@ -1222,6 +1231,13 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--obs_skip", action="store_true",
                    help="when the target band is in the context, blend the observed image with the "
                         "decoder prediction through a learned per-pixel gate (needs --flux_inputs)")
+    p.add_argument("--ap_loss_weight", type=float, default=0.0,
+                   help="weight of the aperture-scale (0.8 and 1.6 arcsec box) flux loss term")
+    p.add_argument("--ap_loss_huber", type=float, default=0.0,
+                   help="Huber delta (box-noise units) for the aperture-scale term; 0 = Charbonnier")
+    p.add_argument("--obs_skip_smooth", type=float, nargs="*", default=[],
+                   help="Gaussian sigmas (arcsec, increasing) that split the observed-minus-predicted "
+                        "difference by spatial scale, each part with its own gate (needs --obs_skip)")
     p.add_argument("--p_degrade", type=float, default=0.0,
                    help="per context band, probability of adding noise during training")
     p.add_argument("--degrade_max", type=float, default=4.0,

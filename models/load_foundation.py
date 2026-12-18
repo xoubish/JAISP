@@ -88,6 +88,9 @@ def load_foundation(
             noise_aware=bool(cfg.get('noise_aware', False)),
             flux_inputs=bool(cfg.get('flux_inputs', False)),
             obs_skip=bool(cfg.get('obs_skip', False)),
+            ap_loss_weight=float(cfg.get('ap_loss_weight', 0.0)),
+            ap_loss_huber=float(cfg.get('ap_loss_huber', 0.0)),
+            obs_skip_smooth=tuple(cfg.get('obs_skip_smooth', ()) or ()),
             **common_kwargs,
         )
     else:

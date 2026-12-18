@@ -394,9 +394,11 @@ class TargetDecoder(nn.Module):
         num_bands: int,
         blocks_per_stage: int = 2,
         with_gate: bool = False,
+        n_gate_scales: int = 0,
     ):
         super().__init__()
         self.with_gate = bool(with_gate)
+        self.n_gate_scales = int(n_gate_scales) if self.with_gate else 0
         stages = []
         cur_ch = in_ch
         for out_ch in stage_channels:
@@ -416,6 +418,14 @@ class TargetDecoder(nn.Module):
                 LayerNorm2d(cur_ch),
                 nn.Conv2d(cur_ch, 1, kernel_size=1),
             )
+            if self.n_gate_scales > 0:
+                # offsets added to the gate logit for the smoother parts of the
+                # observation (see JAISPFoundationV10.obs_skip_smooth); a separate
+                # head so checkpoints trained without it still load
+                self.gate_lp_head = nn.Sequential(
+                    LayerNorm2d(cur_ch),
+                    nn.Conv2d(cur_ch, self.n_gate_scales, kernel_size=1),
+                )
 
     def stage_sizes(self, bottleneck_hw: Tuple[int, int], target_hw: Tuple[int, int]) -> List[Tuple[int, int]]:
         cur_h, cur_w = bottleneck_hw
@@ -451,7 +461,10 @@ class TargetDecoder(nn.Module):
             else:
                 x = stage(x, band_idx, next_size, skip=skip)
         if self.with_gate:
-            return self.out_head(x), self.gate_head(x)
+            gate = self.gate_head(x)
+            if self.n_gate_scales > 0:
+                gate = torch.cat([gate, gate + self.gate_lp_head(x)], dim=1)
+            return self.out_head(x), gate
         return self.out_head(x)
 
 
@@ -731,8 +744,30 @@ class JAISPFoundationV10(nn.Module):
         noise_aware: bool = False,
         flux_inputs: bool = False,
         obs_skip: bool = False,
+        ap_loss_weight: float = 0.0,
+        ap_loss_huber: float = 0.0,
+        obs_skip_smooth: Tuple[float, ...] = (),
     ):
         super().__init__()
+        # obs_skip_smooth: Gaussian sigmas in arcsec, increasing (e.g. 0.15 0.4).
+        # With a single per-pixel gate, taking the flux of a faint source from the
+        # observed image also takes its pixel noise (speckle on the source). Here the
+        # difference (observed - predicted) is split by spatial scale,
+        #   fine = r - G1 r,  middle = G1 r - G2 r,  coarse = G2 r,
+        # and each part has its own gate, so the smooth parts (flux, little noise)
+        # can be taken from the observation while the fine part (mostly noise unless
+        # the pixel is bright) is left out. Equal gates reproduce the single gate.
+        self.obs_skip_smooth = tuple(float(v) for v in (obs_skip_smooth or ()))
+        # ap_loss_weight: weight of an aperture-scale loss term, the error of the
+        # prediction summed over ~0.8" and ~1.6" boxes in units of the box noise.
+        # A per-pixel loss alone lets small errors that are coherent across a source
+        # add up in the integrated flux; this term penalises them directly.
+        self.ap_loss_weight = float(ap_loss_weight)
+        # ap_loss_huber > 0: the box term is a Huber loss with this delta (in box-noise
+        # units), i.e. quadratic for small errors. A quadratic loss fits the mean of the
+        # noisy target; an absolute-value loss fits its median, which biases faint
+        # sources low. 0 keeps the Charbonnier (absolute-value) form.
+        self.ap_loss_huber = float(ap_loss_huber)
         # obs_skip: when the target band is itself in the context (a shallower or
         # noisier observation of it), the output is a per-pixel blend
         #   g * observed + (1 - g) * decoder prediction,   g = sigmoid(gate) in [0, 1],
@@ -793,7 +828,7 @@ class JAISPFoundationV10(nn.Module):
             stream: TargetDecoder(
                 hidden_ch, hidden_ch,
                 decoder_stage_channels(stream_depths[stream], hidden_ch),
-                num_bands, blocks_per_stage, with_gate=self.obs_skip,
+                num_bands, blocks_per_stage, with_gate=self.obs_skip, n_gate_scales=len(self.obs_skip_smooth),
             )
             for stream in STREAM_ORDER
         })
@@ -808,7 +843,7 @@ class JAISPFoundationV10(nn.Module):
               f"({'symmetric concat fusion' if self.rubin_concat else 'mean fusion'})")
         print(f"  loss_type={self.loss_type}  charbonnier_eps={self.charbonnier_eps:g}  "
               f"core_l2_weight={self.core_l2_weight:g}  core_info_thr={self.core_info_threshold:g}")
-        print(f"  noise_aware={self.noise_aware}  flux_inputs={self.flux_inputs}  obs_skip={self.obs_skip}")
+        print(f"  noise_aware={self.noise_aware}  flux_inputs={self.flux_inputs}  obs_skip={self.obs_skip}  obs_skip_smooth={self.obs_skip_smooth}")
         print(f"  loss_weighting={self.loss_weighting}  sky_floor={self.sky_floor:g}  "
               f"core_snr_thr={self.core_snr_threshold:g}")
         for stream in STREAM_ORDER:
@@ -838,6 +873,9 @@ class JAISPFoundationV10(nn.Module):
             for dec in self.target_decoders.values():
                 nn.init.zeros_(dec.gate_head[1].weight)
                 nn.init.zeros_(dec.gate_head[1].bias)
+                if dec.n_gate_scales > 0:
+                    nn.init.zeros_(dec.gate_lp_head[1].weight)
+                    nn.init.zeros_(dec.gate_lp_head[1].bias)
 
     def encode(
         self,
@@ -881,8 +919,23 @@ class JAISPFoundationV10(nn.Module):
             if target_band in context_images:
                 ref = self.encoder.stems[target_band].rms_ref
                 obs = context_images[target_band].float() / ref.float()
-                gate = torch.sigmoid(gate_logit.float())
-                pred = gate * obs + (1.0 - gate) * pred.float()
+                gates = torch.sigmoid(gate_logit.float())
+                gate = gates[:, :1]
+                pred = pred.float()
+                if self.obs_skip_smooth:
+                    pix = STREAM_PIXEL_SCALES[target_stream]
+                    resid = obs - pred
+                    out = pred
+                    for i, sigma in enumerate(self.obs_skip_smooth):
+                        smooth = _gaussian_blur(resid, sigma / pix)
+                        out = out + gates[:, i:i + 1] * (resid - smooth)
+                        resid = smooth
+                    pred = out + gates[:, -1:] * resid
+                else:
+                    pred = gate * obs + (1.0 - gate) * pred
+                # Above the clip limit of the training target the network has no
+                # supervision; use the observation itself there.
+                pred = torch.where(obs > 100.0, obs, pred)
 
         pred_flux = pred
         if self.noise_aware:
@@ -941,11 +994,26 @@ class JAISPFoundationV10(nn.Module):
         else:
             core_loss = pixel_diff.new_zeros(())
 
+        ap_loss = pixel_diff.new_zeros(())
+        if self.ap_loss_weight > 0:
+            pix = STREAM_PIXEL_SCALES[target_stream]
+            d = pixel_diff.float()
+            for box_arcsec in (0.8, 1.6):
+                k = max(2, int(round(box_arcsec / pix)))
+                if min(d.shape[-2:]) < k:
+                    continue
+                # box mean times k = box sum / sqrt(N): error in units of the box noise
+                dk = F.avg_pool2d(d, k, stride=max(1, k // 2)) * k
+                if self.ap_loss_huber > 0:
+                    ap_loss = ap_loss + 0.5 * F.huber_loss(dk, torch.zeros_like(dk), delta=self.ap_loss_huber)
+                else:
+                    ap_loss = ap_loss + 0.5 * torch.sqrt(dk * dk + self.charbonnier_eps ** 2).mean()
+
         if source_mode:
             rms_weight = target_rms.new_ones(())
         else:
             rms_weight = target_rms.mean().clamp(min=0.1)
-        loss = rms_weight * (pixel_loss + self.core_l2_weight * core_loss)
+        loss = rms_weight * (pixel_loss + self.core_l2_weight * core_loss + self.ap_loss_weight * ap_loss)
 
         return {
             "loss": loss,
@@ -957,8 +1025,22 @@ class JAISPFoundationV10(nn.Module):
             "rms_weight": rms_weight.detach(),
             "pixel_loss_norm": pixel_loss.detach(),
             "core_loss_norm": core_loss.detach(),
+            "ap_loss_norm": ap_loss.detach(),
             "fused_hw": enc_out["fused_hw"],
         }
+
+
+def _gaussian_blur(x: torch.Tensor, sigma_px: float) -> torch.Tensor:
+    """Separable Gaussian blur of a (B, C, H, W) map, reflect-padded, unit sum."""
+    radius = max(1, int(math.ceil(3.0 * sigma_px)))
+    radius = min(radius, min(x.shape[-2:]) - 1)
+    g = torch.arange(-radius, radius + 1, device=x.device, dtype=x.dtype)
+    k = torch.exp(-0.5 * (g / sigma_px) ** 2)
+    k = k / k.sum()
+    c = x.shape[1]
+    x = F.pad(x, (radius, radius, radius, radius), mode="reflect")
+    x = F.conv2d(x, k.view(1, 1, 1, -1).expand(c, 1, 1, -1), groups=c)
+    return F.conv2d(x, k.view(1, 1, -1, 1).expand(c, 1, -1, 1), groups=c)
 
 
 # ============================================================
