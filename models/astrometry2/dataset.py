@@ -156,14 +156,64 @@ def _rms_from_var_or_image(var: Optional[np.ndarray], img: np.ndarray) -> np.nda
     return rms.astype(np.float32)
 
 
+# ---------------------------------------------------------------------------
+# Rubin / Euclid footprint
+# ---------------------------------------------------------------------------
+# A Euclid tile (1084 px at 0.1") is wider than the Rubin tile it is paired with
+# (512 px at 0.2" = 1024 Euclid px) and centred on it. The encoder resizes every
+# stream onto one fused grid, so feeding both whole stretches Rubin ~6% relative
+# to Euclid (up to ~3" at the tile edge). With alignment switched on, the Rubin
+# bands are padded with blank sky (image 0, the band's median rms: the same look
+# as a no-data region) to the Euclid footprint. Everything downstream keeps
+# working in the full Euclid VIS pixel frame, with its WCS, unchanged.
+# Off by default: heads trained before this fix expect the old geometry.
+_ALIGN_RUBIN_EUCLID = os.environ.get('JAISP_ALIGN_TILES', '0') not in ('', '0', 'false', 'False')
+
+
+def set_align_rubin_euclid(flag: bool) -> None:
+    """Switch the Rubin padding on/off for every tile loaded after this call."""
+    global _ALIGN_RUBIN_EUCLID
+    _ALIGN_RUBIN_EUCLID = bool(flag)
+
+
+def get_align_rubin_euclid() -> bool:
+    return _ALIGN_RUBIN_EUCLID
+
+
+def pad_rubin_to_euclid(img: np.ndarray, rms: np.ndarray, euclid_hw, scale_ratio: int = 2):
+    """Pad one Rubin band (image, rms) to the footprint of a Euclid tile of shape ``euclid_hw``.
+
+    Returns the inputs unchanged when the Euclid tile is not larger, or when the
+    margin is not a whole number of Rubin pixels on each side.
+    """
+    H, W = img.shape
+    dy, dx = int(euclid_hw[0]) - H * scale_ratio, int(euclid_hw[1]) - W * scale_ratio
+    if dy <= 0 and dx <= 0:
+        return img, rms
+    if dy < 0 or dx < 0 or dy % (2 * scale_ratio) or dx % (2 * scale_ratio):
+        return img, rms
+    py, px = dy // (2 * scale_ratio), dx // (2 * scale_ratio)
+    good = np.isfinite(rms) & (rms > 0)
+    fill = float(np.median(rms[good])) if good.any() else 1.0
+    img_p = np.pad(img, ((py, py), (px, px)), mode='constant', constant_values=0.0)
+    rms_p = np.pad(rms, ((py, py), (px, px)), mode='constant', constant_values=fill)
+    return img_p.astype(np.float32), rms_p.astype(np.float32)
+
+
 def build_full_context_detector_inputs(
     edata,
     rubin_cube: np.ndarray,
     rubin_var: Optional[np.ndarray] = None,
+    align: Optional[bool] = None,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray], Tuple[int, int]]:
-    """Build the full 10-band input dict expected by the V7 detector."""
+    """Build the full 10-band input dict expected by the V7 detector.
+
+    ``align``: pad Rubin to the Euclid footprint (see above); None = module switch.
+    """
     tile_images: Dict[str, np.ndarray] = {}
     tile_rms: Dict[str, np.ndarray] = {}
+    if align is None:
+        align = _ALIGN_RUBIN_EUCLID
 
     for i, short in enumerate(RUBIN_BAND_ORDER):
         if i >= rubin_cube.shape[0]:
@@ -190,6 +240,11 @@ def build_full_context_detector_inputs(
         var_key = f'var_{short}'
         band_var = edata[var_key] if var_key in edata else None
         tile_rms[f'euclid_{short}'] = _rms_from_var_or_image(band_var, img)
+
+    if align:
+        for band in [b for b in tile_images if b.startswith('rubin_')]:
+            tile_images[band], tile_rms[band] = pad_rubin_to_euclid(
+                tile_images[band], tile_rms[band], vis_img.shape)
 
     return tile_images, tile_rms, vis_img.shape
 

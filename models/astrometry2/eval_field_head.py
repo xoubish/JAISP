@@ -78,9 +78,16 @@ def main():
     ap.add_argument("--centernet-labels", required=True)
     ap.add_argument("--val-patches", default="25")
     ap.add_argument("--bottleneck-window", type=int, default=5)
+    ap.add_argument("--align-tiles", action="store_true",
+                    help='Pad Rubin with blank sky to the Euclid tile footprint, so Rubin and Euclid cover the same sky when the encoder fuses them (removes a ~6%% scale mismatch). A head must be trained and evaluated with the same setting. Not compatible with a precomputed bottleneck cache.')
     ap.add_argument("--max-tiles", type=int, default=0)
     ap.add_argument("--device", default="")
     args = ap.parse_args()
+    from astrometry2.dataset import set_align_rubin_euclid
+    set_align_rubin_euclid(args.align_tiles)
+    if args.align_tiles and getattr(args, 'features_cache_dir', None):
+        raise SystemExit('--align-tiles needs live encoding: pass --features-cache-dir "" '
+                         '(cached bottlenecks were made without the alignment)')
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
     fe, head = load_latent_position_head(args.foundation_checkpoint, device=device,

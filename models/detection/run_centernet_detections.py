@@ -45,6 +45,8 @@ from detection.centernet_detector import CenterNetDetector                 # noq
 from detection.dataset import (                                           # noqa: E402
     _vis_bright_core_and_spike_mask,
     _vis_bright_extended_rescue_labels,
+    centroids_trim_to_full,
+    euclid_margin,
 )
 from detection.detector import JAISPEncoderWrapper                         # noqa: E402
 from detection.stem_centernet_detector import StemCenterNetDetector         # noqa: E402
@@ -72,8 +74,14 @@ def _tile_band_dicts(
     rubin_path: Path,
     euclid_path: Path,
     device: torch.device,
+    trim_euclid: bool = False,
 ):
-    """Load a paired tile into foundation-model image/RMS dicts."""
+    """Load a paired tile into foundation-model image/RMS dicts.
+
+    Returns (images, rms, vis_hw, vis_img, full_hw, rubin_hw). With ``trim_euclid`` the
+    Euclid bands (and vis_hw / vis_img) are cut to the Rubin footprint; ``full_hw`` is
+    the untrimmed VIS shape, used to report detections in the full-tile frame.
+    """
     rd = np.load(rubin_path, allow_pickle=True, mmap_mode='r')
     ed = np.load(euclid_path, allow_pickle=True, mmap_mode='r')
 
@@ -93,6 +101,8 @@ def _tile_band_dicts(
 
     vis_hw = None
     vis_img = None
+    full_hw = None
+    rubin_hw = tuple(rubin_img.shape[-2:])
     for band in EUCLID_BANDS:
         euclid_key = band.split('_', 1)[1]
         img_arr = np.asarray(ed[f'img_{euclid_key}'], dtype=np.float32)
@@ -103,13 +113,19 @@ def _tile_band_dicts(
             _rms_from_var_or_image(var_arr, img),
             1e-10,
         )
+        band_full_hw = img.shape
+        if trim_euclid:
+            my, mx, Ht, Wt = euclid_margin(band_full_hw, rubin_hw)
+            img = np.ascontiguousarray(img[my:my + Ht, mx:mx + Wt])
+            rm = np.ascontiguousarray(rm[my:my + Ht, mx:mx + Wt])
         images[band] = torch.from_numpy(img[None, None].copy()).to(device)
         rms[band] = torch.from_numpy(rm[None, None].copy()).to(device)
         if euclid_key == 'VIS':
             vis_hw = img.shape
             vis_img = img
+            full_hw = band_full_hw
 
-    return images, rms, vis_hw, vis_img
+    return images, rms, vis_hw, vis_img, full_hw, rubin_hw
 
 
 def main():
@@ -120,6 +136,9 @@ def main():
     p.add_argument('--euclid_dir', required=True)
     p.add_argument('--out', required=True)
     p.add_argument('--conf_threshold', type=float, default=0.3)
+    p.add_argument('--trim_euclid', action='store_true',
+                   help='Trim Euclid to the Rubin footprint before inference (use with a detector '
+                        'trained with --trim_euclid). Output labels stay in the full-tile frame.')
     p.add_argument('--nms_kernel', type=int, default=7)
     p.add_argument('--spike_veto_width', type=float, default=3.0,
                    help='Thin bright-star spike veto half-width in VIS pixels; set 0 to disable.')
@@ -202,8 +221,9 @@ def main():
 
     for i, tile in enumerate(tiles):
         try:
-            images, rms, vis_hw, vis_img = _tile_band_dicts(
-                tile['rubin_path'], tile['euclid_path'], device=device
+            images, rms, vis_hw, vis_img, full_hw, rubin_hw = _tile_band_dicts(
+                tile['rubin_path'], tile['euclid_path'], device=device,
+                trim_euclid=args.trim_euclid,
             )
 
             artifact_mask = None
@@ -268,6 +288,10 @@ def main():
                 except Exception as exc:
                     print(f'  [warn] bright rescue failed for {tile["stem"]}: {exc}')
 
+            if args.trim_euclid and full_hw is not None and tuple(full_hw) != tuple(vis_hw):
+                # saved labels are always normalised to the FULL Euclid tile, so the
+                # tile WCS and every downstream reader stay valid
+                xy_norm = centroids_trim_to_full(xy_norm, full_hw, rubin_hw)
             cls = np.zeros(xy_norm.shape[0], dtype=np.int64)
             labels[tile['stem']] = (xy_norm, cls)
             scores[tile['stem']] = score_tensor
@@ -300,6 +324,7 @@ def main():
             'centernet_ckpt': str(args.centernet_ckpt),
             'model_type': model_type,
             'conf_threshold': args.conf_threshold,
+            'trim_euclid': bool(args.trim_euclid),
             'nms_kernel': args.nms_kernel,
             'spike_veto_width': args.spike_veto_width,
             'spike_veto_radius': args.spike_veto_radius,

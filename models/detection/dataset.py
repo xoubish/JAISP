@@ -30,11 +30,50 @@ for _p in (_HERE, _MODELS):
         sys.path.insert(0, str(_p))
 
 from jaisp_foundation_v10 import RUBIN_BANDS, EUCLID_BANDS, ALL_BANDS
-from jaisp_dataset_v10 import JAISPDatasetV10
+from jaisp_dataset_v10 import JAISPDatasetV10, trim_euclid_to_rubin
 from astrometry2.source_matching import detect_sources, build_detection_image
 
 
 PSEUDO_LABEL_CACHE_VERSION = 3
+
+
+# ---------------------------------------------------------------------------
+# Euclid margin: Euclid tiles (1084 px) are wider than the Rubin tile they are
+# paired with (512 px = 1024 Euclid px) and centred on it. Feeding both whole to
+# a model that resizes every band onto one grid squeezes Euclid ~6% relative to
+# Rubin. The fix is to trim Euclid to the Rubin footprint; labels are stored in
+# the FULL Euclid frame (normalised by size - 1), so they are converted here.
+# ---------------------------------------------------------------------------
+
+def euclid_margin(full_hw, rubin_hw, scale_ratio: int = 2):
+    """(my, mx, Ht, Wt): margin and size of the Euclid window that covers the Rubin tile."""
+    Hf, Wf = int(full_hw[0]), int(full_hw[1])
+    Ht, Wt = min(Hf, int(rubin_hw[0]) * scale_ratio), min(Wf, int(rubin_hw[1]) * scale_ratio)
+    return (Hf - Ht) // 2, (Wf - Wt) // 2, Ht, Wt
+
+
+def centroids_full_to_trim(centroids: np.ndarray, full_hw, rubin_hw, scale_ratio: int = 2):
+    """Normalised (x, y) in the full Euclid frame -> normalised in the trimmed frame.
+
+    Returns (centroids_trim, keep) where ``keep`` marks the sources that fall
+    inside the trimmed window (the others are dropped).
+    """
+    my, mx, Ht, Wt = euclid_margin(full_hw, rubin_hw, scale_ratio)
+    c = np.asarray(centroids, dtype=np.float32).reshape(-1, 2)
+    x = c[:, 0] * max(int(full_hw[1]) - 1, 1) - mx
+    y = c[:, 1] * max(int(full_hw[0]) - 1, 1) - my
+    keep = (x >= 0) & (x <= Wt - 1) & (y >= 0) & (y <= Ht - 1)
+    out = np.stack([x[keep] / max(Wt - 1, 1), y[keep] / max(Ht - 1, 1)], axis=1).astype(np.float32)
+    return out, keep
+
+
+def centroids_trim_to_full(centroids: np.ndarray, full_hw, rubin_hw, scale_ratio: int = 2) -> np.ndarray:
+    """Inverse of :func:`centroids_full_to_trim` (no sources are dropped)."""
+    my, mx, Ht, Wt = euclid_margin(full_hw, rubin_hw, scale_ratio)
+    c = np.asarray(centroids, dtype=np.float32).reshape(-1, 2)
+    x = c[:, 0] * max(Wt - 1, 1) + mx
+    y = c[:, 1] * max(Ht - 1, 1) + my
+    return np.stack([x / max(int(full_hw[1]) - 1, 1), y / max(int(full_hw[0]) - 1, 1)], axis=1).astype(np.float32)
 
 
 def _axis_angle_distance(a: float, b: float) -> float:
@@ -1080,6 +1119,7 @@ class TileDetectionDataset(Dataset):
         synthetic_min_sigma_px: float = 1.1,
         synthetic_max_sigma_px: float = 3.5,
         synthetic_weight: float = 1.5,
+        trim_euclid:      bool = False,
     ):
         """labels_mode:
             "vis_peak"  - legacy single-band peak finder via _pseudo_labels_vis.
@@ -1118,6 +1158,9 @@ class TileDetectionDataset(Dataset):
         self.synthetic_min_sigma_px = float(synthetic_min_sigma_px)
         self.synthetic_max_sigma_px = float(synthetic_max_sigma_px)
         self.synthetic_weight = float(synthetic_weight)
+        # trim_euclid: give the model Euclid cut to the Rubin footprint (see euclid_margin).
+        # The label / ignore caches stay in the full Euclid frame; __getitem__ converts.
+        self.trim_euclid = bool(trim_euclid)
 
         self._base = JAISPDatasetV10(
             rubin_dir=rubin_dir,
@@ -1281,6 +1324,10 @@ class TileDetectionDataset(Dataset):
 
     def __getitem__(self, idx: int) -> dict:
         item = self._base[idx]
+        trim = getattr(self, 'trim_euclid', False) and self.use_all_bands and bool(item.get('euclid'))
+        if trim:
+            # a centred crop commutes with the rot90 / flip augmentation already applied
+            item = trim_euclid_to_rubin(item)
 
         # Build per-band image/rms dicts
         images: dict = {}
@@ -1304,6 +1351,20 @@ class TileDetectionDataset(Dataset):
             np.ones(len(centroids_np), dtype=np.float32),
         )
         aug_params = item.get('aug_params', (0, False, False))
+        full_hw = (H, W)
+        rubin_hw = None
+        if trim and item['rubin']:
+            rubin_hw = tuple(next(iter(item['rubin'].values()))['image'].shape[-2:])
+            if aug_params[0] % 2:          # labels are in the un-rotated frame
+                rubin_hw = rubin_hw[::-1]
+            # only labels made in the Euclid frame carry the margin (Rubin-fallback labels do not)
+            if H > rubin_hw[0] * 2 or W > rubin_hw[1] * 2:
+                centroids_np, keep = centroids_full_to_trim(centroids_np, full_hw, rubin_hw)
+                classes_np = classes_np[keep]
+                weights_np = weights_np[keep]
+                _, _, H, W = euclid_margin(full_hw, rubin_hw)
+            else:
+                rubin_hw = None
         centroids_np = self._transform_centroids(centroids_np, *aug_params)
 
         if self.synthetic_sources_per_tile > 0 and self._base.augment:
@@ -1333,7 +1394,11 @@ class TileDetectionDataset(Dataset):
         }
         ignore_cache = getattr(self, '_ignore_cache', None)
         if ignore_cache is not None and idx in ignore_cache:
-            ignore_np = self._transform_mask(ignore_cache[idx], *aug_params)
+            ignore_np = np.asarray(ignore_cache[idx])
+            if rubin_hw is not None and ignore_np.shape == tuple(full_hw):
+                my, mx, Ht, Wt = euclid_margin(full_hw, rubin_hw)
+                ignore_np = ignore_np[my:my + Ht, mx:mx + Wt]
+            ignore_np = self._transform_mask(ignore_np, *aug_params)
             result['ignore_mask'] = torch.from_numpy(ignore_np.astype(np.bool_))
         return result
 

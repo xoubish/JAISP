@@ -365,6 +365,7 @@ def train(args):
         synthetic_min_sigma_px=args.synthetic_min_sigma_px,
         synthetic_max_sigma_px=args.synthetic_max_sigma_px,
         synthetic_weight=args.synthetic_weight,
+        trim_euclid=args.trim_euclid,
     )
     _apply_extra_labels_inplace(full_ds, args.extra_labels)
     _apply_teacher_guidance_inplace(
@@ -632,6 +633,9 @@ if __name__ == "__main__":
     p.add_argument("--labels_mode", default="vis_peak", choices=["vis_peak", "multiband", "vis_sep", "mer"],
                    help="Pseudo-label source: improved VIS classical labels, multi-band SEP labels, "
                         "or SEP-primary VIS labels with the classical cleaning wrapper (vis_sep)")
+    p.add_argument("--trim_euclid", action="store_true",
+                   help="Trim Euclid tiles to the Rubin footprint (removes the ~6%% Rubin/Euclid "
+                        "scale mismatch of whole 1084-px tiles). Labels are converted on the fly.")
     p.add_argument("--uncertain_ignore", action="store_true",
                    help="Ignore negative heatmap loss around low-threshold uncertain source proposals")
     p.add_argument("--uncertain_nsig", type=float, default=1.8,
