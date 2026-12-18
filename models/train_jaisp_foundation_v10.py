@@ -237,6 +237,7 @@ class JAISPTrainerV10:
         wandb_name: str = None,
         # Misc
         seed: int = 42,
+        split_seed: int = None,
         ddp_timeout_minutes: int = 120,
         checkpoint_every_n_epochs: int = 2,
         persistent_workers: bool = False,
@@ -330,7 +331,10 @@ class JAISPTrainerV10:
 
         n_total = len(self.train_dataset)
         n_val = max(1, int(n_total * val_fraction))
-        split_order = self.rng.permutation(n_total).tolist()
+        # split_seed fixes the train/val split independently of the training seed, so runs
+        # with different seeds keep the same held-out tiles (default: split follows seed).
+        split_rng = self.rng if split_seed is None else np.random.RandomState(int(split_seed))
+        split_order = split_rng.permutation(n_total).tolist()
         self.val_indices = sorted(split_order[:n_val])
         self.train_indices = sorted(split_order[n_val:])
         self.train_loader, self.train_sampler = self._make_subset_loader(
@@ -1271,6 +1275,8 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--wandb_name", default=None)
     # Misc
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--split_seed", type=int, default=None,
+                   help="Seed of the train/val split; default: same as --seed.")
     p.add_argument("--ddp_timeout_minutes", type=int, default=120)
     p.add_argument("--checkpoint_every_n_epochs", type=int, default=2)
     p.add_argument("--persistent_workers", action="store_true")
