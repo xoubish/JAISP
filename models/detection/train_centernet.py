@@ -298,13 +298,25 @@ def train(args):
             synthetic_min_sigma_px=args.synthetic_min_sigma_px,
             synthetic_max_sigma_px=args.synthetic_max_sigma_px,
             synthetic_weight=args.synthetic_weight,
+            trim_euclid=args.trim_euclid,
+            label_euclid_dir=args.label_euclid_dir,
         )
-        n_val = max(1, int(0.1 * len(full_ds)))
-        n_tr  = len(full_ds) - n_val
-        tr_ds, val_ds = random_split(
-            full_ds, [n_tr, n_val],
-            generator=torch.Generator().manual_seed(args.seed),
-        )
+        if args.val_tiles:
+            # fixed held-out tiles (e.g. the foundation's own validation tiles)
+            want = {l.strip() for l in open(args.val_tiles) if l.strip()}
+            val_idx = [i for i, t in enumerate(full_ds.tile_ids) if t in want]
+            keep = set(val_idx)
+            tr_idx = [i for i in range(len(full_ds)) if i not in keep]
+            tr_ds, val_ds = Subset(full_ds, tr_idx), Subset(full_ds, val_idx)
+            n_tr, n_val = len(tr_idx), len(val_idx)
+            print(f'  Fixed validation tiles from {args.val_tiles}: {n_val} of {len(want)} found')
+        else:
+            n_val = max(1, int(0.1 * len(full_ds)))
+            n_tr  = len(full_ds) - n_val
+            tr_ds, val_ds = random_split(
+                full_ds, [n_tr, n_val],
+                generator=torch.Generator().manual_seed(args.seed),
+            )
         val_workers = max(1, args.num_workers // 2) if args.num_workers > 0 else 0
         tr_loader = DataLoader(tr_ds, batch_size=args.batch_size, shuffle=True,
                                collate_fn=collate_fn, num_workers=args.num_workers,
@@ -326,6 +338,7 @@ def train(args):
         ).to(device)
     else:
         encoder, encoder_dim = _load_encoder(args.encoder_ckpt, device)
+        encoder.amp = bool(args.encoder_amp)
         model = CenterNetDetector(
             encoder=encoder,
             encoder_dim=encoder_dim,
@@ -518,6 +531,16 @@ if __name__ == '__main__':
     p.add_argument('--val_patches', default=None,
                    help="Comma-separated patch ids to hold out for a PATCH-DISJOINT val/eval split "
                         "(e.g. '25'). Overrides the default random 10%% tile split.")
+    p.add_argument('--trim_euclid', action='store_true',
+                   help='Live-encoder mode: trim Euclid tiles to the Rubin footprint (removes the ~6%% '
+                        'Rubin/Euclid scale mismatch of whole tiles).')
+    p.add_argument('--label_euclid_dir', default=None,
+                   help='Live-encoder mode: make labels from the same-named tiles in this Euclid '
+                        'directory (e.g. deep) while the model sees --euclid_dir (e.g. wide).')
+    p.add_argument('--encoder_amp', action='store_true',
+                   help='Live-encoder mode: run the frozen encoder in bfloat16 (much faster on whole tiles).')
+    p.add_argument('--val_tiles', default=None,
+                   help='Live-encoder mode: text file of tile ids to hold out for validation.')
     p.add_argument('--uncertain_ignore', action='store_true',
                    help='Ignore negative heatmap loss around low-threshold uncertain source proposals')
     p.add_argument('--uncertain_nsig', type=float, default=1.8,

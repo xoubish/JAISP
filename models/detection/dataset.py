@@ -1120,6 +1120,7 @@ class TileDetectionDataset(Dataset):
         synthetic_max_sigma_px: float = 3.5,
         synthetic_weight: float = 1.5,
         trim_euclid:      bool = False,
+        label_euclid_dir: Optional[str] = None,
     ):
         """labels_mode:
             "vis_peak"  - legacy single-band peak finder via _pseudo_labels_vis.
@@ -1161,6 +1162,9 @@ class TileDetectionDataset(Dataset):
         # trim_euclid: give the model Euclid cut to the Rubin footprint (see euclid_margin).
         # The label / ignore caches stay in the full Euclid frame; __getitem__ converts.
         self.trim_euclid = bool(trim_euclid)
+        # label_euclid_dir: make the pseudo-labels (and ignore masks) from the same-named tiles of
+        # another Euclid set, e.g. labels from deep tiles while the model sees wide-depth tiles.
+        self.label_euclid_dir = str(label_euclid_dir) if label_euclid_dir else None
 
         self._base = JAISPDatasetV10(
             rubin_dir=rubin_dir,
@@ -1185,6 +1189,8 @@ class TileDetectionDataset(Dataset):
         for idx in range(len(self._base)):
             tile = self._base.tiles[idx]
             euclid_path = tile.get('euclid_path')
+            if euclid_path and self.label_euclid_dir:
+                euclid_path = str(Path(self.label_euclid_dir) / Path(euclid_path).name)
             self.tile_ids.append(Path(tile['rubin_path']).stem)
 
             centroids_np = None

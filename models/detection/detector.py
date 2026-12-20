@@ -132,6 +132,9 @@ class JAISPEncoderWrapper(nn.Module):
     def __init__(self, encoder: nn.Module, freeze: bool = True):
         super().__init__()
         self.encoder = encoder
+        # amp: run the (frozen) encoder in bfloat16 on GPU. ~6x faster on whole tiles,
+        # features agree with float32 to ~0.1%. Off by default.
+        self.amp = False
         if freeze:
             for p in encoder.parameters():
                 p.requires_grad_(False)
@@ -144,9 +147,11 @@ class JAISPEncoderWrapper(nn.Module):
         grad_ctx = torch.no_grad() if not any(
             p.requires_grad for p in self.encoder.parameters()
         ) else torch.enable_grad()
-        with grad_ctx:
+        first = next(iter(images.values()))
+        use_amp = bool(getattr(self, 'amp', False)) and first.is_cuda
+        with grad_ctx, torch.autocast('cuda', dtype=torch.bfloat16, enabled=use_amp):
             out = self.encoder.encode(images, rms)
-        return out['bottleneck']
+        return out['bottleneck'].float()
 
 
 # ---------------------------------------------------------------------------
