@@ -40,6 +40,7 @@ for p in (MODELS_DIR, SCRIPT_DIR):
         sys.path.remove(sp)
     sys.path.insert(0, sp)
 
+from astrometry2.dataset import get_align_rubin_euclid, inside_rubin_footprint
 from astrometry2.dataset import (
     build_full_context_detector_inputs,
     detect_sources,
@@ -241,6 +242,7 @@ def build_tile_batch(
     max_sources: int,
     rng: np.random.RandomState,
     device: torch.device,
+    footprint_hw=None,
 ) -> Optional[Dict[str, torch.Tensor]]:
     """Build per-source tensors for one tile.
 
@@ -250,6 +252,9 @@ def build_tile_batch(
 
     Returns None if the tile has too few sources.
     """
+    if footprint_hw is not None:
+        # aligned tiles: Rubin is blank padding in the Euclid-only margin, so drop sources there
+        vis_xy = vis_xy[inside_rubin_footprint(vis_xy, footprint_hw)]
     N = vis_xy.shape[0]
     if N < 5:
         return None
@@ -428,6 +433,7 @@ def make_preview_figure(
             jitter_max_arcsec=args.jitter_max_arcsec,
             max_sources=args.max_sources_per_tile,
             rng=rng, device=device,
+            footprint_hw=vis_hw if get_align_rubin_euclid() else None,
         )
         if batch is None:
             return None
@@ -777,6 +783,7 @@ def run_epoch(
             max_sources=args.max_sources_per_tile,
             rng=rng,
             device=device,
+            footprint_hw=vis_hw if get_align_rubin_euclid() else None,
         )
         if batch is None:
             continue
@@ -860,6 +867,10 @@ def build_parser() -> argparse.ArgumentParser:
                         'detect_and_refine_vis entirely (joint multi-band '
                         'canonical targets; injection-validated 2.4x better '
                         'than VIS-only at all SNR).')
+    p.add_argument('--val-tiles', type=str, default=None,
+                   help='Text file of tile ids to hold out for validation (overrides --val-frac / --val-patches).')
+    p.add_argument('--encoder-amp', action='store_true',
+                   help='Run the frozen encoder in bfloat16 (much faster on whole tiles).')
     p.add_argument('--align-tiles', action='store_true',
                    help='Pad Rubin with blank sky to the Euclid tile footprint, so Rubin and Euclid cover the same sky when the encoder fuses them (removes a ~6%% scale mismatch). A head must be trained and evaluated with the same setting. Not compatible with a precomputed bottleneck cache.')
     p.add_argument('--features-cache-dir', type=str, default=None,
@@ -943,7 +954,12 @@ def train(args):
 
     # --- Data ---
     pairs = discover_tile_pairs(args.rubin_dir, args.euclid_dir)
-    if args.val_patches:
+    if getattr(args, 'val_tiles', None):
+        want = {l.strip() for l in open(args.val_tiles) if l.strip()}
+        train_pairs = [p for p in pairs if p[0] not in want]
+        val_pairs = [p for p in pairs if p[0] in want]
+        print(f'Fixed validation tiles from {args.val_tiles}: {len(val_pairs)} of {len(want)} found')
+    elif args.val_patches:
         val_patch_ids = {s.strip() for s in args.val_patches.split(',') if s.strip()}
         def _patch_id(pair):
             return pair[0].rsplit('_patch_', 1)[-1]
@@ -969,6 +985,8 @@ def train(args):
         bottleneck_window=args.bottleneck_window,
         stem_window=args.stem_window,
     )
+
+    frozen_encoder.amp = bool(getattr(args, 'encoder_amp', False))
 
     # --- PSF-template centroid labels (optional) ---
     args._epsf_head = None

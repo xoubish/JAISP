@@ -200,6 +200,14 @@ def pad_rubin_to_euclid(img: np.ndarray, rms: np.ndarray, euclid_hw, scale_ratio
     return img_p.astype(np.float32), rms_p.astype(np.float32)
 
 
+def inside_rubin_footprint(xy: np.ndarray, vis_hw, rubin_px: int = 512, scale_ratio: int = 2) -> np.ndarray:
+    """Mask of VIS-pixel positions that fall on the Rubin tile (not in the Euclid-only margin)."""
+    H, W = int(vis_hw[0]), int(vis_hw[1])
+    my, mx = max(0, (H - rubin_px * scale_ratio) // 2), max(0, (W - rubin_px * scale_ratio) // 2)
+    xy = np.asarray(xy)
+    return (xy[:, 0] >= mx) & (xy[:, 0] <= W - 1 - mx) & (xy[:, 1] >= my) & (xy[:, 1] <= H - 1 - my)
+
+
 def build_full_context_detector_inputs(
     edata,
     rubin_cube: np.ndarray,

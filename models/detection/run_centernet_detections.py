@@ -136,6 +136,8 @@ def main():
     p.add_argument('--euclid_dir', required=True)
     p.add_argument('--out', required=True)
     p.add_argument('--conf_threshold', type=float, default=0.3)
+    p.add_argument('--encoder_amp', action='store_true',
+                   help='Run the frozen encoder in bfloat16 (much faster on whole tiles).')
     p.add_argument('--trim_euclid', action='store_true',
                    help='Trim Euclid to the Rubin footprint before inference (use with a detector '
                         'trained with --trim_euclid). Output labels stay in the full-tile frame.')
@@ -186,6 +188,7 @@ def main():
     elif model_type == 'centernet':
         encoder = JAISPEncoderWrapper(foundation, freeze=True).to(device)
         encoder.eval()
+        encoder.amp = bool(args.encoder_amp)
         detector = CenterNetDetector.load(
             args.centernet_ckpt, encoder=encoder, device=device
         ).eval()
