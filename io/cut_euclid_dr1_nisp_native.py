@@ -20,6 +20,18 @@ Output `<tile_id>_nisp.npz`, per band b in {Y,J,H}:
     wcs_b str   pixel_scale_b float64   nvisit_b int   obsids_b str (comma list)
 plus ra_center, dec_center, tile_id. Pixels with no valid data are NaN.
 
+--align-rubin puts the tile on the pixel grid of its Rubin tile instead of a
+north-up grid (the Rubin tract grid is rotated by up to ~1 deg in EDF-S, i.e.
+~1" across a tile): same axes, 1.5x the Rubin pixel (0.3"), 362x362 px, centred
+on the Rubin tile centre. NISP pixel n and Rubin pixel r (0-based centres) are
+related by  r - 255.5 = 1.5 * (n - 180.5),  so NISP pixel edges coincide with
+Rubin pixel edges every 3 Rubin px (at r = 0.5, 3.5, ...), symmetric about the
+centre: flips and 90-degree rotations of the whole tile keep the relation.
+
+--fill-wide-holes: pixels with no valid data in the chosen wide visit (flagged
+pixels, ~1% of a tile) are taken from the other visits, most complete first, so
+every pixel is still at single-visit depth; nfill_<b> counts them.
+
 Usage:
     python io/cut_euclid_dr1_nisp_native.py \
         --rubin-dir data/rubin_tiles_edfs_b_dp2 \
@@ -49,6 +61,22 @@ RMS_MAX = 1e3  # the stacks flag dead pixels with rms = 1e8
 
 _FRAMES = None   # list of dicts, set in each worker
 _OPEN = {}
+
+
+NPIX_ALIGNED = 362
+RUBIN_PX_PER_NISP_PX = 1.5
+RUBIN_TILE_PX = 512
+
+
+def rubin_grid_wcs(rubin_hdr):
+    """Rubin tile WCS at 1.5x the pixel size, NPIX_ALIGNED px, same centre."""
+    w = WCS(rubin_hdr)
+    out = w.deepcopy()
+    r_ref = np.asarray(w.wcs.crpix) - 1.0                      # 0-based Rubin pixel of the reference point
+    n_ref = (NPIX_ALIGNED - 1) / 2.0 + (r_ref - (RUBIN_TILE_PX - 1) / 2.0) / RUBIN_PX_PER_NISP_PX
+    out.wcs.crpix = n_ref + 1.0
+    out.wcs.cd = w.wcs.cd * RUBIN_PX_PER_NISP_PX
+    return out
 
 
 def target_wcs(ra, dec):
@@ -153,12 +181,18 @@ def stack(pairs):
 
 
 def do_tile(task):
-    tile_id, ra0, dec0, cand, out_wide, out_deep = task
+    tile_id, ra0, dec0, cand, out_wide, out_deep, rubin_dir, fill = task
     fw, fd = out_wide / f"{tile_id}_nisp.npz", out_deep / f"{tile_id}_nisp.npz"
     if fw.exists() and fd.exists():
         return tile_id, -1, -1
-    tw = target_wcs(ra0, dec0)
-    yy, xx = np.mgrid[0:NPIX, 0:NPIX]
+    if rubin_dir is not None:
+        with np.load(Path(rubin_dir) / f"{tile_id}.npz", allow_pickle=True) as r:
+            tw = rubin_grid_wcs(r["wcs_hdr"].item())
+        npix = NPIX_ALIGNED
+    else:
+        tw = target_wcs(ra0, dec0)
+        npix = NPIX
+    yy, xx = np.mgrid[0:npix, 0:npix]
     ra, dec = tw.all_pix2world(xx, yy, 0)
     per = {b: {} for b in BANDS}                    # band -> obsid -> (img, var)
     for k in cand:
@@ -171,6 +205,8 @@ def do_tile(task):
     hdr = tw.to_header_string()
     base = {"ra_center": np.float64(ra0), "dec_center": np.float64(dec0),
             "tile_id": np.bytes_(tile_id)}
+    if rubin_dir is not None:
+        base["aligned_to"] = np.str_("rubin_tile_grid")
     # wide: one visit, the same for all bands where possible, most complete first
     common = set.intersection(*[set(per[b]) for b in BANDS]) if all(per.values()) else set()
 
@@ -185,7 +221,18 @@ def do_tile(task):
             nmin = 0
             continue
         o = pick if pick is not None else max(sorted(per[b]), key=lambda o: completeness(o, (b,)))
-        for dst, (img, var), obs in ((wide, per[b][o], [o]),
+        wimg, wvar = per[b][o]
+        if fill:
+            wimg, wvar = wimg.copy(), wvar.copy()
+            n0 = int(np.isnan(wimg).sum())
+            for o2 in sorted((k for k in per[b] if k != o), key=lambda k: -completeness(k, (b,))):
+                hole = np.isnan(wimg)
+                if not hole.any():
+                    break
+                use = hole & np.isfinite(per[b][o2][0])
+                wimg[use], wvar[use] = per[b][o2][0][use], per[b][o2][1][use]
+            wide[f"nfill_{b}"] = np.int32(n0 - int(np.isnan(wimg).sum()))
+        for dst, (img, var), obs in ((wide, (wimg, wvar), [o]),
                                      (deep, stack(list(per[b].values())), sorted(per[b]))):
             dst[f"img_{b}"], dst[f"var_{b}"] = img, var
             dst[f"wcs_{b}"] = hdr
@@ -213,6 +260,10 @@ def main():
     ap.add_argument("--out-prefix", required=True, help="writes <prefix>_wide and <prefix>_deep")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--fill-wide-holes", action="store_true",
+                    help="fill invalid pixels of the wide (one-visit) tile from other single visits")
+    ap.add_argument("--align-rubin", action="store_true",
+                    help="put each tile on the pixel grid of its Rubin tile (1.5x the Rubin pixel, 362 px)")
     args = ap.parse_args()
 
     out_wide, out_deep = Path(args.out_prefix + "_wide"), Path(args.out_prefix + "_deep")
@@ -235,7 +286,9 @@ def main():
             cand[i].append(k)
     print(f"{len(frames)} frames, {len(centres)} tiles, "
           f"median {int(np.median([len(c) for c in cand]))} candidate frames/tile", flush=True)
-    tasks = [(c[0], c[1], c[2], cand[i], out_wide, out_deep) for i, c in enumerate(centres)]
+    tasks = [(c[0], c[1], c[2], cand[i], out_wide, out_deep, args.rubin_dir if args.align_rubin else None,
+              args.fill_wide_holes)
+             for i, c in enumerate(centres)]
     t0, n, nv, nopick = time.time(), 0, [], 0
     with Pool(args.workers, initializer=_init, initargs=(frames,)) as pool:
         for tile_id, nmin, picked in pool.imap_unordered(do_tile, tasks, chunksize=4):

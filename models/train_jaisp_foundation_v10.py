@@ -70,13 +70,14 @@ from jaisp_foundation_v10 import (  # noqa: E402
     create_optimizer,
     create_scheduler,
     decompress_snr,
+    set_stream_layout,
 )
 from jaisp_dataset_v10 import (  # noqa: E402
     JAISPDatasetV10,
     adversarial_drop,
     collate_v10,
     random_crop_sample,
-    trim_euclid_to_rubin,
+    trim_to_common_footprint,
 )
 
 try:
@@ -188,6 +189,9 @@ class JAISPTrainerV10:
         euclid_dir: str,
         euclid_dir_alt: Optional[str] = None,
         p_euclid_alt: float = 0.5,
+        nisp_dir: Optional[str] = None,
+        nisp_dir_alt: Optional[str] = None,
+        band_loss_weight=(),
         output_dir: str = "./checkpoints/jaisp_v10",
         # Architecture
         stem_ch: int = 64,
@@ -317,8 +321,12 @@ class JAISPTrainerV10:
                 augment=True,
                 load_euclid=True,
                 seed=self.seed,
+                nisp_dir=nisp_dir,
             )
+        if nisp_dir and euclid_dir_alt and not nisp_dir_alt:
+            raise ValueError("--euclid_dir_alt with --nisp_dir also needs --nisp_dir_alt")
         if euclid_dir_alt:
+            self.train_dataset.nisp_dir_alt = nisp_dir_alt
             self.train_dataset.euclid_dir_alt = euclid_dir_alt
             self.train_dataset.p_euclid_alt = float(p_euclid_alt)
             if self.is_main_process:
@@ -349,6 +357,10 @@ class JAISPTrainerV10:
         # --- model ----------------------------------------------------
         if self.is_main_process:
             print("Initializing JAISPFoundationV10...")
+        # NISP from its own 0.3"/px tiles -> its own stream in the model
+        stream_layout = "nisp_native" if nisp_dir else "mer"
+        set_stream_layout(stream_layout)
+        band_loss_weight = {k: float(v) for k, v in (a.split("=") for a in (band_loss_weight or ()))}
         with suppress_stdout(not self.is_main_process):
             base_model = JAISPFoundationV10(
                 band_names=ALL_BANDS,
@@ -374,6 +386,9 @@ class JAISPTrainerV10:
                 ap_loss_huber=ap_loss_huber,
                 obs_skip_smooth=tuple(obs_skip_smooth or ()),
             ).to(self.device)
+        base_model.band_loss_weight = dict(band_loss_weight)
+        if band_loss_weight and self.is_main_process:
+            print(f"  fixed loss multipliers: {band_loss_weight}")
         self.p_degrade = float(p_degrade)
         self.degrade_max = float(degrade_max)
         self.p_visible = float(p_visible)
@@ -430,6 +445,8 @@ class JAISPTrainerV10:
                     "noise_aware": bool(noise_aware), "flux_inputs": bool(flux_inputs), "obs_skip": bool(obs_skip), "ap_loss_weight": ap_loss_weight, "ap_loss_huber": ap_loss_huber, "obs_skip_smooth": list(obs_skip_smooth or ()),
                     "p_degrade": p_degrade, "degrade_max": degrade_max, "p_visible": p_visible,
                     "euclid_dir_alt": euclid_dir_alt, "p_euclid_alt": p_euclid_alt,
+                    "nisp_dir": nisp_dir, "nisp_dir_alt": nisp_dir_alt,
+                    "stream_layout": stream_layout, "band_loss_weight": band_loss_weight,
                     "lr": lr, "weight_decay": weight_decay,
                     "epochs": epochs, "warmup_epochs": warmup_epochs,
                     "accum_steps": accum_steps,
@@ -486,6 +503,8 @@ class JAISPTrainerV10:
             "ap_loss_weight": float(ap_loss_weight),
             "ap_loss_huber": float(ap_loss_huber),
             "obs_skip_smooth": list(obs_skip_smooth or ()),
+            "stream_layout": stream_layout,
+            "band_loss_weight": band_loss_weight,
         })
         self.val_max_tiles = int(val_max_tiles)
         self.val_metrics = {}
@@ -937,7 +956,7 @@ class JAISPTrainerV10:
         raw_sample = None
         pool = None
         for tile_idx in self.val_indices[:25]:
-            candidate = trim_euclid_to_rubin(self.val_dataset[tile_idx])
+            candidate = trim_to_common_footprint(self.val_dataset[tile_idx])
             candidate_pool = available_band_pool(candidate)
             if len(candidate_pool) < 2:
                 continue
@@ -1202,6 +1221,14 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--euclid_dir_alt", default=None,
                    help="second Euclid tile set (same Rubin tiles, other depth) mixed into training")
     p.add_argument("--p_euclid_alt", type=float, default=0.5)
+    p.add_argument("--nisp_dir", default=None,
+                   help="NISP Y/J/H tiles at 0.3 arcsec/px on the Rubin grid (<tile>_nisp.npz); "
+                        "VIS stays on --euclid_dir and NISP becomes its own stream")
+    p.add_argument("--nisp_dir_alt", default=None,
+                   help="paired shallower NISP tiles, used together with --euclid_dir_alt")
+    p.add_argument("--band_loss_weight", nargs="*", default=[],
+                   help="fixed per-band loss multipliers, e.g. euclid_Y=0.77, replacing the band's "
+                        "mean rms (which depends on the tile units) in the v10 loss weighting")
     p.add_argument("--output_dir", default="./checkpoints/jaisp_v10")
     p.add_argument("--resume", default=None)
     p.add_argument(

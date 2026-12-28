@@ -50,22 +50,64 @@ RUBIN_BANDS = ["rubin_u", "rubin_g", "rubin_r", "rubin_i", "rubin_z", "rubin_y"]
 EUCLID_BANDS = ["euclid_VIS", "euclid_Y", "euclid_J", "euclid_H"]
 ALL_BANDS = RUBIN_BANDS + EUCLID_BANDS
 
-STREAM_ORDER = ["rubin", "euclid"]
-STREAM_PIXEL_SCALES = {
-    "rubin": 0.2,
-    "euclid": 0.1,  # MER mosaics: all Euclid bands at 0.1"/px
+NISP_BANDS = ["euclid_Y", "euclid_J", "euclid_H"]
+
+# Stream layouts. A stream is a set of bands on one pixel grid with its own encoder.
+#   "mer"         : Rubin (0.2"/px) + all four Euclid bands from the MER mosaics (0.1"/px).
+#   "nisp_native" : Rubin (0.2") + VIS alone (0.1") + NISP Y/J/H at NISP's own 0.3"/px.
+# stage_stride is the down-sampling factor of each encoder stage of the stream. NISP at
+# 0.3" is already coarser than half the 0.4" fused grid needs, so its one stage keeps the
+# sampling (stride 1) and the features are resampled 0.3" -> fused grid.
+# decoder_depth overrides the number of decoder stages (default: the encoder depth).
+STREAM_LAYOUTS = {
+    "mer": {
+        "order": ["rubin", "euclid"],
+        "pixel_scales": {"rubin": 0.2, "euclid": 0.1},
+        "band_slots": {"rubin": RUBIN_BANDS, "euclid": EUCLID_BANDS},
+        "stage_stride": {"rubin": 2, "euclid": 2},
+        "decoder_depth": {},
+    },
+    "nisp_native": {
+        "order": ["rubin", "euclid", "nisp"],
+        "pixel_scales": {"rubin": 0.2, "euclid": 0.1, "nisp": 0.3},
+        "band_slots": {"rubin": RUBIN_BANDS, "euclid": ["euclid_VIS"], "nisp": NISP_BANDS},
+        "stage_stride": {"rubin": 2, "euclid": 2, "nisp": 1},
+        # same number of decoder stages as NISP has in the "mer" layout (euclid stream)
+        "decoder_depth": {"nisp": 2},
+    },
 }
-STREAM_BAND_SLOTS = {
-    "rubin": RUBIN_BANDS,
-    "euclid": EUCLID_BANDS,
-}
+
+STREAM_LAYOUT = ["mer"]          # name of the active layout (one-element list: mutable)
+STREAM_ORDER = []
+STREAM_PIXEL_SCALES = {}
+STREAM_BAND_SLOTS = {}
+STREAM_STAGE_STRIDE = {}
+STREAM_DECODER_DEPTH = {}
+
+
+def set_stream_layout(name: str) -> None:
+    """Select the stream layout for models built from now on.
+
+    The module-level tables are changed in place, so modules that imported them
+    see the change. Call it before constructing a model (``load_foundation``
+    does, from the checkpoint config).
+    """
+    layout = STREAM_LAYOUTS[name]
+    STREAM_LAYOUT[0] = name
+    STREAM_ORDER[:] = layout["order"]
+    for table, key in ((STREAM_PIXEL_SCALES, "pixel_scales"), (STREAM_BAND_SLOTS, "band_slots"),
+                       (STREAM_STAGE_STRIDE, "stage_stride"), (STREAM_DECODER_DEPTH, "decoder_depth")):
+        table.clear()
+        table.update(layout[key])
+
+
+set_stream_layout("mer")
 
 
 def band_group(band_name: str) -> str:
-    if band_name in RUBIN_BANDS:
-        return "rubin"
-    if band_name in EUCLID_BANDS:
-        return "euclid"
+    for stream, bands in STREAM_BAND_SLOTS.items():
+        if band_name in bands:
+            return stream
     raise KeyError(f"Unknown band: {band_name}")
 
 
@@ -234,13 +276,16 @@ class ConvNeXtBlock(nn.Module):
 
 
 class DownBlock(nn.Module):
-    """Downsample 2x (LayerNorm + stride-2 conv) then N ConvNeXt blocks."""
+    """Downsample 2x (LayerNorm + stride-2 conv) then N ConvNeXt blocks.
 
-    def __init__(self, in_ch: int, out_ch: int, num_blocks: int = 2):
+    ``stride=1`` keeps the sampling (the conv becomes a 1x1 projection).
+    """
+
+    def __init__(self, in_ch: int, out_ch: int, num_blocks: int = 2, stride: int = 2):
         super().__init__()
         self.downsample = nn.Sequential(
             LayerNorm2d(in_ch),
-            nn.Conv2d(in_ch, out_ch, kernel_size=2, stride=2),
+            nn.Conv2d(in_ch, out_ch, kernel_size=stride, stride=stride),
         )
         self.blocks = nn.Sequential(*[ConvNeXtBlock(out_ch) for _ in range(num_blocks)])
 
@@ -340,12 +385,13 @@ class StreamEncoder(nn.Module):
         hidden_ch: int,
         depth: int,
         blocks_per_stage: int = 2,
+        stride: int = 2,
     ):
         super().__init__()
         stages = []
         cur_ch = in_ch
         for _ in range(depth):
-            stages.append(DownBlock(cur_ch, hidden_ch, blocks_per_stage))
+            stages.append(DownBlock(cur_ch, hidden_ch, blocks_per_stage, stride=stride))
             cur_ch = hidden_ch
         self.stages = nn.ModuleList(stages)
 
@@ -557,8 +603,9 @@ class JAISPMixedEncoderV10(nn.Module):
         self.info_maps = nn.ModuleDict({b: InformationMap() for b in band_names})
 
         self.stream_fusers = nn.ModuleDict({
-            "rubin":  StreamFuser(RUBIN_BANDS,  stem_ch, stem_ch, use_concat=self.rubin_concat),
-            "euclid": StreamFuser(EUCLID_BANDS, stem_ch, stem_ch, use_concat=True),
+            stream: StreamFuser(STREAM_BAND_SLOTS[stream], stem_ch, stem_ch,
+                                use_concat=self.rubin_concat if stream == "rubin" else True)
+            for stream in STREAM_ORDER
         })
 
         self.stream_encoders = nn.ModuleDict({
@@ -567,6 +614,7 @@ class JAISPMixedEncoderV10(nn.Module):
                 hidden_ch=hidden_ch,
                 depth=self.stream_branch_depths[stream],
                 blocks_per_stage=blocks_per_stage,
+                stride=STREAM_STAGE_STRIDE[stream],
             )
             for stream in STREAM_ORDER
         })
@@ -616,14 +664,15 @@ class JAISPMixedEncoderV10(nn.Module):
     @staticmethod
     def _stream_feature_scales(stream: str, n_levels: int) -> List[float]:
         base = STREAM_PIXEL_SCALES[stream]
-        return [base * (2 ** level) for level in range(n_levels)]
+        return [base * (STREAM_STAGE_STRIDE[stream] ** level) for level in range(n_levels)]
 
     @staticmethod
     def _closest_scale_index(scales: List[float], desired_scale: float) -> int:
         desired_scale = max(float(desired_scale), 1e-6)
+        # equal scales (a stride-1 stage): take the deepest level
         return min(
             range(len(scales)),
-            key=lambda idx: abs(math.log2(max(scales[idx], 1e-6) / desired_scale)),
+            key=lambda idx: (abs(math.log2(max(scales[idx], 1e-6) / desired_scale)), -idx),
         )
 
     def build_target_skips(
@@ -793,6 +842,10 @@ class JAISPFoundationV10(nn.Module):
         # 'source': unit-free. No rms multiplier, fixed sky floor, core = target
         #           S/N > core_snr_threshold, and the core term is the unexplained
         #           fraction of the source signal (so one bright star cannot swamp it).
+        # Optional fixed per-band loss multipliers, replacing the band's mean rms in
+        # the 'v10' weighting (which depends on the units the tiles are stored in).
+        self.band_loss_weight: Dict[str, float] = {}
+        self.stream_layout = STREAM_LAYOUT[0]
         self.loss_weighting = str(loss_weighting).lower()
         if self.loss_weighting not in ("v10", "source"):
             raise ValueError(f"loss_weighting must be 'v10' or 'source', got {loss_weighting!r}")
@@ -824,10 +877,11 @@ class JAISPFoundationV10(nn.Module):
         )
 
         num_bands = len(self.band_names)
+        decoder_depths = {s: STREAM_DECODER_DEPTH.get(s, stream_depths[s]) for s in STREAM_ORDER}
         self.target_decoders = nn.ModuleDict({
             stream: TargetDecoder(
                 hidden_ch, hidden_ch,
-                decoder_stage_channels(stream_depths[stream], hidden_ch),
+                decoder_stage_channels(decoder_depths[stream], hidden_ch),
                 num_bands, blocks_per_stage, with_gate=self.obs_skip, n_gate_scales=len(self.obs_skip_smooth),
             )
             for stream in STREAM_ORDER
@@ -838,7 +892,8 @@ class JAISPFoundationV10(nn.Module):
         print(f"JAISPFoundationV10: {n_params/1e6:.1f}M trainable parameters")
         print(f"  stem_ch={stem_ch}, hidden_ch={hidden_ch}, "
               f"fused_scale={fused_pixel_scale_arcsec:.2f}\"/px")
-        print(f"  stream_depths={stream_depths}")
+        print(f"  stream_layout={self.stream_layout}  stream_depths={stream_depths}  "
+              f"stage_stride={dict(STREAM_STAGE_STRIDE)}")
         print(f"  rubin_concat={self.rubin_concat}  "
               f"({'symmetric concat fusion' if self.rubin_concat else 'mean fusion'})")
         print(f"  loss_type={self.loss_type}  charbonnier_eps={self.charbonnier_eps:g}  "
@@ -847,7 +902,7 @@ class JAISPFoundationV10(nn.Module):
         print(f"  loss_weighting={self.loss_weighting}  sky_floor={self.sky_floor:g}  "
               f"core_snr_thr={self.core_snr_threshold:g}")
         for stream in STREAM_ORDER:
-            chs = decoder_stage_channels(stream_depths[stream], hidden_ch)
+            chs = decoder_stage_channels(decoder_depths[stream], hidden_ch)
             print(f"  {stream} decoder channels: {chs}")
 
     def set_rms_ref(self, rms_ref: Dict[str, float]) -> None:
@@ -1011,6 +1066,8 @@ class JAISPFoundationV10(nn.Module):
 
         if source_mode:
             rms_weight = target_rms.new_ones(())
+        elif target_band in self.band_loss_weight:
+            rms_weight = target_rms.new_tensor(self.band_loss_weight[target_band])
         else:
             rms_weight = target_rms.mean().clamp(min=0.1)
         loss = rms_weight * (pixel_loss + self.core_l2_weight * core_loss + self.ap_loss_weight * ap_loss)
