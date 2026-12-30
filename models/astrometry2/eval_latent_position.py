@@ -115,6 +115,7 @@ def centroid_in_band_and_project(
     epsf_search_radius_px: float = 0.5,
     epsf_search_steps: int = 7,
     band_name: str = '',
+    min_peak_snr: float = 0.0,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Centroid sources in a single band and project back to VIS frame.
 
@@ -152,6 +153,20 @@ def centroid_in_band_and_project(
         (seed_xy[:, 1] >= margin) & (seed_xy[:, 1] < H - margin)
     )
     valid = valid & in_bounds
+
+    # Detection cut: the band must show a real peak at the seed (brightest of
+    # the 3x3 pixels around it, over the noise map). Without it the Gaussian
+    # fit locks onto noise spikes where the band has no detection and still
+    # reports a fit S/N >= 5 (deep VIS/NISP seeds on shallower Rubin data).
+    if min_peak_snr > 0 and band_rms is not None:
+        ix = np.clip(np.round(seed_xy[:, 0]).astype(int), 1, W - 2)
+        iy = np.clip(np.round(seed_xy[:, 1]).astype(int), 1, H - 2)
+        peak = np.max([band_img[iy + dy, ix + dx]
+                       for dy in (-1, 0, 1) for dx in (-1, 0, 1)], axis=0)
+        good = band_rms > 1e-9
+        med_rms = float(np.median(band_rms[good])) if good.any() else 1.0
+        rms_at = np.where(band_rms[iy, ix] > 1e-9, band_rms[iy, ix], med_rms)
+        valid = valid & ((peak / rms_at) >= float(min_peak_snr))
 
     # Outputs (default: no valid measurement)
     band_xy_in_vis = vis_xy.copy()  # fallback to VIS position
@@ -228,6 +243,7 @@ def evaluate(args):
         bottleneck_window=bn_win,
         stem_window=head_cfg.get('stem_window', 17) or 17,
     )
+    frozen_encoder.amp = bool(getattr(args, 'encoder_amp', False))
     if head_ckpt.get('head_class') in ('BandAwareHead', 'BoundedBandAwareHead', 'AnchoredHead'):
         import astrometry2.train_latent_position_v2 as tlp2
         head_cls = getattr(tlp2, head_ckpt['head_class'])
@@ -317,6 +333,10 @@ def evaluate(args):
         pairs = [q for q in pairs if q[0].rsplit('_patch_', 1)[-1] in _ids]
 
         print(f'Restricted to patches {sorted(_ids)}: {len(pairs)} tiles')
+    if getattr(args, 'tile_list', None):
+        _want = {l.strip() for l in open(args.tile_list) if l.strip()}
+        pairs = [q for q in pairs if q[0] in _want]
+        print(f'Restricted to tile list {args.tile_list}: {len(pairs)} of {len(_want)} found')
     if args.max_tiles > 0:
         pairs = pairs[:args.max_tiles]
     print(f'Evaluating on {len(pairs)} tiles')
@@ -491,6 +511,9 @@ def evaluate(args):
                 epsf_search_radius_px=args.epsf_centroid_search_px,
                 epsf_search_steps=args.epsf_centroid_search_steps,
                 band_name=epsf_band_name,
+                min_peak_snr=(float(getattr(args, 'min_peak_snr', 0.0))
+                              if (band_name.startswith('rubin_')
+                                  or getattr(args, 'peak_cut_bands', 'rubin') == 'all') else 0.0),
             )
             if valid.sum() < 3:
                 continue
@@ -959,6 +982,12 @@ def main():
     p.add_argument('--min-snr', type=float, default=5.0,
                    help='Minimum band-centroid peak SNR to include a source. '
                         'Low-SNR sources have unreliable centroids. Default 5.')
+    p.add_argument('--min-peak-snr', type=float, default=0.0,
+                   help='Require a real detection in the band: brightest of the 3x3 '
+                        'pixels at the seed over the noise map >= this. 0 = off '
+                        '(paper-1 behaviour). Use 5 when seeds are deeper than the band.')
+    p.add_argument('--peak-cut-bands', choices=['rubin', 'all'], default='rubin',
+                   help='Bands the --min-peak-snr cut applies to (NISP shares the seed depth, so default Rubin only).')
     p.add_argument('--detector-checkpoint', type=str, default=None,
                    help='Optional: replace the classical VIS peak finder with a trained '
                         'CenterNet detector for the seed positions. Supports fused and '
@@ -988,6 +1017,10 @@ def main():
     p.add_argument('--hsize-cat', type=str,
                    default='data/edf_s_ood/catalogs_compact/mer_q1_ECDFS_Hsize.fits',
                    help='MER H-size catalog for the size panel (skipped if missing).')
+    p.add_argument('--tile-list', type=str, default=None,
+                   help='Text file of tile ids: evaluate only these tiles (e.g. the held-out validation list).')
+    p.add_argument('--encoder-amp', action='store_true',
+                   help='Run the frozen encoder in bfloat16, matching a head trained with --encoder-amp.')
     p.add_argument('--only-patches', type=str, default=None,
                    help='Comma-separated patch ids: evaluate only these patches.')
     p.add_argument('--max-tiles', type=int, default=0,

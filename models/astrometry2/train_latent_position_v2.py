@@ -585,6 +585,10 @@ def main():
     p.add_argument('--val-patches', type=str, default=None,
                    help='Comma-separated patch ids held out as a spatially '
                         'disjoint val set (overrides --val-frac).')
+    p.add_argument('--val-tiles', type=str, default=None,
+                   help='Text file of tile ids to hold out for validation (overrides --val-frac / --val-patches).')
+    p.add_argument('--encoder-amp', action='store_true',
+                   help='Run the frozen encoder in bfloat16 (much faster on whole tiles).')
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--device', default='cuda:0')
     p.add_argument('--limit-tiles', type=int, default=0,
@@ -605,7 +609,12 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     pairs = discover_tile_pairs(args.rubin_dir, args.euclid_dir)
-    if args.val_patches:
+    if args.val_tiles:
+        want = {l.strip() for l in open(args.val_tiles) if l.strip()}
+        train_pairs = [q for q in pairs if q[0] not in want]
+        val_pairs = [q for q in pairs if q[0] in want]
+        print(f'Fixed validation tiles from {args.val_tiles}: {len(val_pairs)} of {len(want)} found')
+    elif args.val_patches:
         ids = {x.strip() for x in args.val_patches.split(',') if x.strip()}
         train_pairs = [q for q in pairs if q[0].rsplit('_patch_', 1)[-1] not in ids]
         val_pairs = [q for q in pairs if q[0].rsplit('_patch_', 1)[-1] in ids]
@@ -623,6 +632,7 @@ def main():
     frozen_encoder, head = load_latent_position_head(
         args.foundation_checkpoint, device=device,
     )
+    frozen_encoder.amp = bool(args.encoder_amp)
     if args.variant in ('bandaware', 'bounded', 'anchored', 'hinge'):
         base = head
         cls = {'bandaware': BandAwareHead, 'bounded': BoundedBandAwareHead,
