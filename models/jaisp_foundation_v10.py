@@ -165,16 +165,17 @@ class InformationMap(nn.Module):
 # Per-band stem
 # ============================================================
 
-def compress_snr(x, mode: str = "clamp"):
+def compress_snr(x, mode: str = "clamp", hi: float = 100.0):
     """Dynamic-range control for image/rms inputs and reconstruction targets.
 
     'clamp'   : hard clamp to [-10, 100] — v4..v10 behaviour. Erases bright-star
                 cores above per-pixel S/N 100 (nb23 bright-worsener mechanism).
     'asinh50' : 50*asinh(x/50) — linear below ~50, logarithmic above (v11);
                 monotone and smooth, bright cores keep sub-pixel structure.
+    hi: upper clip of the 'clamp' mode (per band, see JAISPFoundationV10.set_band_clip).
     """
     if mode == "clamp":
-        return x.clamp(-10.0, 100.0)
+        return x.clamp(-10.0, float(hi))
     if mode == "asinh50":
         return 50.0 * torch.asinh(x / 50.0)
     raise ValueError(f"unknown input_compression mode: {mode!r}")
@@ -227,13 +228,13 @@ class BandStem(nn.Module):
     def forward(self, image: torch.Tensor, rms: torch.Tensor) -> torch.Tensor:
         if self.flux_inputs:
             ref = self.rms_ref.to(image.dtype)
-            flux = compress_snr(image / ref, self.compression)
+            flux = compress_snr(image / ref, self.compression, self.clamp_max)
             noise = torch.log2((rms / ref).clamp(min=1e-4)).clamp(-4.0, 8.0)
             return self.net(torch.cat([flux, noise], dim=1))
         x = image / (rms + 1e-10)
-        x = compress_snr(x, self.compression)
+        x = compress_snr(x, self.compression, self.clamp_max)
         if self.noise_aware:
-            flux = compress_snr(image / self.rms_ref.to(image.dtype), self.compression)
+            flux = compress_snr(image / self.rms_ref.to(image.dtype), self.compression, self.clamp_max)
             x = torch.cat([x, flux], dim=1)
         return self.net(x)
 
@@ -845,6 +846,9 @@ class JAISPFoundationV10(nn.Module):
         # Optional fixed per-band loss multipliers, replacing the band's mean rms in
         # the 'v10' weighting (which depends on the units the tiles are stored in).
         self.band_loss_weight: Dict[str, float] = {}
+        # upper clip (in sky-noise units per pixel) of inputs and targets, per band;
+        # bands not listed use 100. Set with set_band_clip.
+        self.band_clip: Dict[str, float] = {}
         self.stream_layout = STREAM_LAYOUT[0]
         self.loss_weighting = str(loss_weighting).lower()
         if self.loss_weighting not in ("v10", "source"):
@@ -939,6 +943,17 @@ class JAISPFoundationV10(nn.Module):
     ) -> Dict:
         return self.encoder(context_images, context_rms)
 
+    def _clip(self, band: str) -> float:
+        return float(self.band_clip.get(band, 100.0))
+
+    def set_band_clip(self, band_clip) -> None:
+        """Per-band upper clip of the clamp compression (default 100 sky sigma per pixel).
+        Native 0.3" NISP pixels collect ~2.7x the per-pixel S/N of the MER 0.1" pixels
+        for the same source, so the same clip removes sources 2.7x fainter there."""
+        self.band_clip = {k: float(v) for k, v in dict(band_clip or {}).items()}
+        for b, stem in self.encoder.stems.items():
+            stem.clamp_max = float(self.band_clip.get(b, 100.0))
+
     def forward(
         self,
         context_images: Dict[str, torch.Tensor],
@@ -990,7 +1005,7 @@ class JAISPFoundationV10(nn.Module):
                     pred = gate * obs + (1.0 - gate) * pred
                 # Above the clip limit of the training target the network has no
                 # supervision; use the observation itself there.
-                pred = torch.where(obs > 100.0, obs, pred)
+                pred = torch.where(obs > self._clip(target_band), obs, pred)
 
         pred_flux = pred
         if self.noise_aware:
@@ -1013,9 +1028,9 @@ class JAISPFoundationV10(nn.Module):
             # level, so the decoder output (pred_flux_ref) is exactly flux / rms_ref
             # at any brightness, with no per-pixel (source Poisson) noise folded in.
             target_norm = compress_snr(target_image / (sky_rms + 1e-10).to(target_image.dtype),
-                                       self.input_compression)
+                                       self.input_compression, self._clip(target_band))
         else:
-            target_norm = compress_snr(target_image / (target_rms + 1e-10), self.input_compression)
+            target_norm = compress_snr(target_image / (target_rms + 1e-10), self.input_compression, self._clip(target_band))
         source_mode = self.loss_weighting == "source"
         info_map = self.encoder.info_maps[target_band]
         if source_mode:
@@ -1028,7 +1043,8 @@ class JAISPFoundationV10(nn.Module):
             # flux is not: where the target sits on a clip limit, any prediction
             # beyond that limit is consistent with it and must not be penalised
             # (otherwise bright stars would push the gate away from the observation).
-            pred_loss = torch.where(target_norm >= 100.0, pred.clamp(max=100.0), pred)
+            clip = self._clip(target_band)
+            pred_loss = torch.where(target_norm >= clip, pred.clamp(max=clip), pred)
             pred_loss = torch.where(target_norm <= -10.0, pred_loss.clamp(min=-10.0), pred_loss)
         pixel_diff = pred_loss - target_norm
 

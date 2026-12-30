@@ -96,6 +96,7 @@ def load_foundation(
             obs_skip_smooth=tuple(cfg.get('obs_skip_smooth', ()) or ()),
             **common_kwargs,
         )
+        model.set_band_clip(cfg.get('band_clip') or {})
     else:
         # Legacy V7 fallback: import lazily from older_architectures so the
         # default load path doesn't pull in the deprecated file unless needed.

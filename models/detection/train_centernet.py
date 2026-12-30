@@ -300,6 +300,7 @@ def train(args):
             synthetic_weight=args.synthetic_weight,
             trim_euclid=args.trim_euclid,
             label_euclid_dir=args.label_euclid_dir,
+            nisp_dir=args.nisp_dir,
         )
         if args.val_tiles:
             # fixed held-out tiles (e.g. the foundation's own validation tiles)
@@ -534,6 +535,9 @@ if __name__ == '__main__':
     p.add_argument('--trim_euclid', action='store_true',
                    help='Live-encoder mode: trim Euclid tiles to the Rubin footprint (removes the ~6%% '
                         'Rubin/Euclid scale mismatch of whole tiles).')
+    p.add_argument('--nisp_dir', default=None,
+                   help='Live-encoder mode: native 0.3"/px NISP tiles for Y/J/H (nisp_native foundation); '
+                        'needs --trim_euclid.')
     p.add_argument('--label_euclid_dir', default=None,
                    help='Live-encoder mode: make labels from the same-named tiles in this Euclid '
                         'directory (e.g. deep) while the model sees --euclid_dir (e.g. wide).')

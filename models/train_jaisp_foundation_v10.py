@@ -192,6 +192,7 @@ class JAISPTrainerV10:
         nisp_dir: Optional[str] = None,
         nisp_dir_alt: Optional[str] = None,
         band_loss_weight=(),
+        band_clip=(),
         output_dir: str = "./checkpoints/jaisp_v10",
         # Architecture
         stem_ch: int = 64,
@@ -387,6 +388,10 @@ class JAISPTrainerV10:
                 obs_skip_smooth=tuple(obs_skip_smooth or ()),
             ).to(self.device)
         base_model.band_loss_weight = dict(band_loss_weight)
+        band_clip = {k: float(v) for k, v in (a.split("=") for a in (band_clip or ()))}
+        base_model.set_band_clip(band_clip)
+        if band_clip and self.is_main_process:
+            print(f"  per-band clip: {band_clip}")
         if band_loss_weight and self.is_main_process:
             print(f"  fixed loss multipliers: {band_loss_weight}")
         self.p_degrade = float(p_degrade)
@@ -446,7 +451,7 @@ class JAISPTrainerV10:
                     "p_degrade": p_degrade, "degrade_max": degrade_max, "p_visible": p_visible,
                     "euclid_dir_alt": euclid_dir_alt, "p_euclid_alt": p_euclid_alt,
                     "nisp_dir": nisp_dir, "nisp_dir_alt": nisp_dir_alt,
-                    "stream_layout": stream_layout, "band_loss_weight": band_loss_weight,
+                    "stream_layout": stream_layout, "band_loss_weight": band_loss_weight, "band_clip": band_clip,
                     "lr": lr, "weight_decay": weight_decay,
                     "epochs": epochs, "warmup_epochs": warmup_epochs,
                     "accum_steps": accum_steps,
@@ -505,6 +510,7 @@ class JAISPTrainerV10:
             "obs_skip_smooth": list(obs_skip_smooth or ()),
             "stream_layout": stream_layout,
             "band_loss_weight": band_loss_weight,
+            "band_clip": band_clip,
         })
         self.val_max_tiles = int(val_max_tiles)
         self.val_metrics = {}
@@ -1229,6 +1235,9 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--band_loss_weight", nargs="*", default=[],
                    help="fixed per-band loss multipliers, e.g. euclid_Y=0.77, replacing the band's "
                         "mean rms (which depends on the tile units) in the v10 loss weighting")
+    p.add_argument("--band_clip", nargs="*", default=[],
+                   help="per-band upper clip of inputs and targets in sky sigma per pixel "
+                        "(default 100), e.g. euclid_Y=300 for native 0.3 arcsec NISP pixels")
     p.add_argument("--output_dir", default="./checkpoints/jaisp_v10")
     p.add_argument("--resume", default=None)
     p.add_argument(

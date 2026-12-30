@@ -30,7 +30,7 @@ for _p in (_HERE, _MODELS):
         sys.path.insert(0, str(_p))
 
 from jaisp_foundation_v10 import RUBIN_BANDS, EUCLID_BANDS, ALL_BANDS
-from jaisp_dataset_v10 import JAISPDatasetV10, trim_euclid_to_rubin
+from jaisp_dataset_v10 import JAISPDatasetV10, trim_euclid_to_rubin, trim_to_common_footprint
 from astrometry2.source_matching import detect_sources, build_detection_image
 
 
@@ -1121,6 +1121,7 @@ class TileDetectionDataset(Dataset):
         synthetic_weight: float = 1.5,
         trim_euclid:      bool = False,
         label_euclid_dir: Optional[str] = None,
+        nisp_dir:         Optional[str] = None,
     ):
         """labels_mode:
             "vis_peak"  - legacy single-band peak finder via _pseudo_labels_vis.
@@ -1166,11 +1167,21 @@ class TileDetectionDataset(Dataset):
         # another Euclid set, e.g. labels from deep tiles while the model sees wide-depth tiles.
         self.label_euclid_dir = str(label_euclid_dir) if label_euclid_dir else None
 
+        # nisp_dir: Y/J/H from native 0.3"/px NISP tiles (foundation with the nisp_native
+        # stream layout). The three pixel grids only share a footprint after the common
+        # trim (Rubin 510, VIS 1020, NISP 340 px), so trim_euclid is required.
+        self.nisp_dir = str(nisp_dir) if nisp_dir else None
+        if self.nisp_dir and not (self.trim_euclid and self.use_all_bands):
+            raise ValueError("nisp_dir needs trim_euclid and the Euclid bands")
+        if self.nisp_dir and self.synthetic_sources_per_tile > 0:
+            raise ValueError("synthetic source injection is not implemented for native NISP tiles")
+
         self._base = JAISPDatasetV10(
             rubin_dir=rubin_dir,
             euclid_dir=euclid_dir or rubin_dir,
             augment=augment,
             load_euclid=self.use_all_bands,
+            **({"nisp_dir": self.nisp_dir} if self.nisp_dir else {}),
         )
 
         if labels_mode == "multiband":
@@ -1333,7 +1344,9 @@ class TileDetectionDataset(Dataset):
         trim = getattr(self, 'trim_euclid', False) and self.use_all_bands and bool(item.get('euclid'))
         if trim:
             # a centred crop commutes with the rot90 / flip augmentation already applied
-            item = trim_euclid_to_rubin(item)
+            # with native NISP the common window also takes 1 px off each side of Rubin;
+            # the VIS margin below follows from the trimmed Rubin size
+            item = trim_to_common_footprint(item) if item.get('euclid_scales') else trim_euclid_to_rubin(item)
 
         # Build per-band image/rms dicts
         images: dict = {}

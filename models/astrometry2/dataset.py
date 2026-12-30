@@ -180,6 +180,38 @@ def get_align_rubin_euclid() -> bool:
     return _ALIGN_RUBIN_EUCLID
 
 
+# Native NISP: a foundation with the ``nisp_native`` stream layout takes Y/J/H at
+# NISP's own 0.3"/px from separate tiles (<nisp_dir>/<tile>_nisp.npz, 362 px,
+# centred on the Rubin tile) instead of the 0.1" MER images of the Euclid tile.
+# Only the ENCODER INPUT changes: positions, WCS and the classical per-band
+# centroids (measured on the MER images) stay in the full VIS frame. The 362 px
+# cover 108.6", the VIS tile 108.4": a 0.2% footprint difference (0.1" at the
+# tile edge), so alignment (Rubin padded to the VIS footprint) is required.
+_NATIVE_NISP_DIR = os.environ.get('JAISP_NISP_DIR') or None
+
+
+def set_native_nisp_dir(path) -> None:
+    """Take Y/J/H encoder inputs from native 0.3"/px NISP tiles in ``path`` (None = MER)."""
+    global _NATIVE_NISP_DIR
+    _NATIVE_NISP_DIR = str(path) if path else None
+
+
+def get_native_nisp_dir():
+    return _NATIVE_NISP_DIR
+
+
+def _native_nisp_data(edata):
+    tid = edata['tile_id'].item() if 'tile_id' in edata else None
+    if isinstance(tid, bytes):
+        tid = tid.decode()
+    if not tid:
+        name = os.path.basename(getattr(getattr(edata, 'zip', None), 'filename', '') or '')
+        tid = name[:-len('_euclid.npz')] if name.endswith('_euclid.npz') else None
+    if not tid:
+        raise ValueError('cannot tell the tile id of a Euclid tile (needed for its native NISP tile)')
+    return np.load(os.path.join(_NATIVE_NISP_DIR, f'{tid}_nisp.npz'), allow_pickle=True)
+
+
 def pad_rubin_to_euclid(img: np.ndarray, rms: np.ndarray, euclid_hw, scale_ratio: int = 2):
     """Pad one Rubin band (image, rms) to the footprint of a Euclid tile of shape ``euclid_hw``.
 
@@ -239,14 +271,19 @@ def build_full_context_detector_inputs(
     vis_var = edata['var_VIS'] if 'var_VIS' in edata else None
     tile_rms['euclid_VIS'] = _rms_from_var_or_image(vis_var, vis_img)
 
+    ndata = edata
+    if _NATIVE_NISP_DIR:
+        if not align:
+            raise ValueError('native NISP inputs need tile alignment (--align-tiles)')
+        ndata = _native_nisp_data(edata)
     for short in NISP_BAND_ORDER:
         key = f'img_{short}'
-        if key not in edata:
+        if key not in ndata:
             continue
-        img = np.nan_to_num(_to_float32(edata[key]), nan=0.0)
+        img = np.nan_to_num(_to_float32(ndata[key]), nan=0.0)
         tile_images[f'euclid_{short}'] = img
         var_key = f'var_{short}'
-        band_var = edata[var_key] if var_key in edata else None
+        band_var = ndata[var_key] if var_key in ndata else None
         tile_rms[f'euclid_{short}'] = _rms_from_var_or_image(band_var, img)
 
     if align:

@@ -562,6 +562,9 @@ def main():
                    default='models/checkpoints/jaisp_v11_q1_soft/checkpoint_best.pt')
     p.add_argument('--canonical-labels',
                    default='data/detection_labels/vis_refined_labels_q1_vissep.pt')
+    p.add_argument('--nisp-dir', type=str, default=None,
+                   help='Native 0.3"/px NISP tiles for the Y/J/H encoder inputs (nisp_native '
+                        'foundation); needs --align-tiles.')
     p.add_argument('--align-tiles', action='store_true',
                    help='Pad Rubin with blank sky to the Euclid tile footprint, so Rubin and Euclid cover the same sky when the encoder fuses them (removes a ~6%% scale mismatch). A head must be trained and evaluated with the same setting. Not compatible with a precomputed bottleneck cache.')
     p.add_argument('--features-cache-dir', default='data/cached_features_v11_q1')
@@ -585,6 +588,10 @@ def main():
     p.add_argument('--val-patches', type=str, default=None,
                    help='Comma-separated patch ids held out as a spatially '
                         'disjoint val set (overrides --val-frac).')
+    p.add_argument('--val-tiles', type=str, default=None,
+                   help='Text file of tile ids to hold out for validation (overrides --val-frac / --val-patches).')
+    p.add_argument('--encoder-amp', action='store_true',
+                   help='Run the frozen encoder in bfloat16 (much faster on whole tiles).')
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--device', default='cuda:0')
     p.add_argument('--limit-tiles', type=int, default=0,
@@ -596,6 +603,8 @@ def main():
     args = p.parse_args()
     from astrometry2.dataset import set_align_rubin_euclid
     set_align_rubin_euclid(args.align_tiles)
+    from astrometry2.dataset import set_native_nisp_dir
+    set_native_nisp_dir(getattr(args, 'nisp_dir', None))
     if args.align_tiles and getattr(args, 'features_cache_dir', None):
         raise SystemExit('--align-tiles needs live encoding: pass --features-cache-dir "" '
                          '(cached bottlenecks were made without the alignment)')
@@ -605,7 +614,12 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     pairs = discover_tile_pairs(args.rubin_dir, args.euclid_dir)
-    if args.val_patches:
+    if args.val_tiles:
+        want = {l.strip() for l in open(args.val_tiles) if l.strip()}
+        train_pairs = [q for q in pairs if q[0] not in want]
+        val_pairs = [q for q in pairs if q[0] in want]
+        print(f'Fixed validation tiles from {args.val_tiles}: {len(val_pairs)} of {len(want)} found')
+    elif args.val_patches:
         ids = {x.strip() for x in args.val_patches.split(',') if x.strip()}
         train_pairs = [q for q in pairs if q[0].rsplit('_patch_', 1)[-1] not in ids]
         val_pairs = [q for q in pairs if q[0].rsplit('_patch_', 1)[-1] in ids]
@@ -623,6 +637,7 @@ def main():
     frozen_encoder, head = load_latent_position_head(
         args.foundation_checkpoint, device=device,
     )
+    frozen_encoder.amp = bool(args.encoder_amp)
     if args.variant in ('bandaware', 'bounded', 'anchored', 'hinge'):
         base = head
         cls = {'bandaware': BandAwareHead, 'bounded': BoundedBandAwareHead,
