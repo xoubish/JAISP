@@ -30,7 +30,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 import numpy as np
 import torch
@@ -52,6 +52,7 @@ from detection.detector import JAISPEncoderWrapper                         # noq
 from detection.stem_centernet_detector import StemCenterNetDetector         # noqa: E402
 from jaisp_foundation_v10 import EUCLID_BANDS, RUBIN_BANDS                 # noqa: E402
 from load_foundation import load_foundation                                # noqa: E402
+from jaisp_dataset_v10 import native_crop_grid                             # noqa: E402
 
 
 def _rms_from_var_or_image(var, img: np.ndarray) -> np.ndarray:
@@ -75,6 +76,7 @@ def _tile_band_dicts(
     euclid_path: Path,
     device: torch.device,
     trim_euclid: bool = False,
+    nisp_path: Optional[Path] = None,
 ):
     """Load a paired tile into foundation-model image/RMS dicts.
 
@@ -90,6 +92,17 @@ def _tile_band_dicts(
 
     rubin_img = np.asarray(rd['img'], dtype=np.float32)
     rubin_var = np.asarray(rd['var'], dtype=np.float32) if 'var' in rd else None
+    nd = None
+    if nisp_path is not None:
+        # native 0.3"/px NISP: the window all three grids share is the Rubin tile less
+        # 1 px per side (510 px = 1020 VIS px = 340 NISP px), see trim_to_common_footprint
+        if not trim_euclid:
+            raise ValueError('native NISP tiles need trim_euclid')
+        nd = np.load(nisp_path, allow_pickle=True, mmap_mode='r')
+        cs, first, _ = native_crop_grid(rubin_img.shape[-1], rubin_img.shape[-1])
+        rubin_img = rubin_img[:, first:first + cs, first:first + cs]
+        if rubin_var is not None:
+            rubin_var = rubin_var[:, first:first + cs, first:first + cs]
     for bi, band in enumerate(RUBIN_BANDS):
         img = np.nan_to_num(rubin_img[bi], nan=0.0)
         rm = np.maximum(
@@ -105,16 +118,24 @@ def _tile_band_dicts(
     rubin_hw = tuple(rubin_img.shape[-2:])
     for band in EUCLID_BANDS:
         euclid_key = band.split('_', 1)[1]
-        img_arr = np.asarray(ed[f'img_{euclid_key}'], dtype=np.float32)
+        native = nd is not None and euclid_key != 'VIS'
+        src = nd if native else ed
+        img_arr = np.asarray(src[f'img_{euclid_key}'], dtype=np.float32)
         var_key = f'var_{euclid_key}'
-        var_arr = np.asarray(ed[var_key], dtype=np.float32) if var_key in ed else None
+        var_arr = np.asarray(src[var_key], dtype=np.float32) if var_key in src else None
         img = np.nan_to_num(img_arr, nan=0.0)
         rm = np.maximum(
             _rms_from_var_or_image(var_arr, img),
             1e-10,
         )
         band_full_hw = img.shape
-        if trim_euclid:
+        if native:
+            n = int(round(rubin_hw[0] * 0.2 / 0.3)); m0 = (img.shape[0] - n) // 2
+            if n * 3 != rubin_hw[0] * 2 or (img.shape[0] - n) % 2:
+                raise ValueError(f'NISP tile of {img.shape[0]} px does not fit a {rubin_hw[0]} px Rubin window')
+            img = np.ascontiguousarray(img[m0:m0 + n, m0:m0 + n])
+            rm = np.ascontiguousarray(rm[m0:m0 + n, m0:m0 + n])
+        elif trim_euclid:
             my, mx, Ht, Wt = euclid_margin(band_full_hw, rubin_hw)
             img = np.ascontiguousarray(img[my:my + Ht, mx:mx + Wt])
             rm = np.ascontiguousarray(rm[my:my + Ht, mx:mx + Wt])
@@ -136,6 +157,8 @@ def main():
     p.add_argument('--euclid_dir', required=True)
     p.add_argument('--out', required=True)
     p.add_argument('--conf_threshold', type=float, default=0.3)
+    p.add_argument('--nisp_dir', default=None,
+                   help='native 0.3"/px NISP tiles for Y/J/H (nisp_native foundation); needs --trim_euclid')
     p.add_argument('--encoder_amp', action='store_true',
                    help='Run the frozen encoder in bfloat16 (much faster on whole tiles).')
     p.add_argument('--trim_euclid', action='store_true',
@@ -227,6 +250,7 @@ def main():
             images, rms, vis_hw, vis_img, full_hw, rubin_hw = _tile_band_dicts(
                 tile['rubin_path'], tile['euclid_path'], device=device,
                 trim_euclid=args.trim_euclid,
+                nisp_path=(Path(args.nisp_dir) / f"{tile['stem']}_nisp.npz") if args.nisp_dir else None,
             )
 
             artifact_mask = None
@@ -328,6 +352,7 @@ def main():
             'model_type': model_type,
             'conf_threshold': args.conf_threshold,
             'trim_euclid': bool(args.trim_euclid),
+            'nisp_dir': args.nisp_dir,
             'nms_kernel': args.nms_kernel,
             'spike_veto_width': args.spike_veto_width,
             'spike_veto_radius': args.spike_veto_radius,

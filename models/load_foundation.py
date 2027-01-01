@@ -24,7 +24,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-from jaisp_foundation_v10 import JAISPFoundationV10, ALL_BANDS
+from jaisp_foundation_v10 import JAISPFoundationV10, ALL_BANDS, set_stream_layout
 
 
 def load_foundation(
@@ -75,6 +75,9 @@ def load_foundation(
     use_v10_class = abs(fused_scale - 0.8) > 0.01 or is_v9_plus
 
     if use_v10_class:
+        # which bands share a pixel grid / encoder ("mer": all Euclid bands at 0.1";
+        # "nisp_native": NISP as its own 0.3" stream). Applies to models built from now on.
+        set_stream_layout(str(cfg.get('stream_layout', 'mer')))
         model = JAISPFoundationV10(
             rubin_concat=rubin_concat,
             loss_type=loss_type,
@@ -93,6 +96,7 @@ def load_foundation(
             obs_skip_smooth=tuple(cfg.get('obs_skip_smooth', ()) or ()),
             **common_kwargs,
         )
+        model.set_band_clip(cfg.get('band_clip') or {})
     else:
         # Legacy V7 fallback: import lazily from older_architectures so the
         # default load path doesn't pull in the deprecated file unless needed.

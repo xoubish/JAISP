@@ -41,6 +41,12 @@ RUBIN_BAND_ORDER = ["u", "g", "r", "i", "z", "y"]
 EUCLID_BANDS = ["euclid_VIS", "euclid_Y", "euclid_J", "euclid_H"]
 EUCLID_BAND_KEYS = ["VIS", "Y", "J", "H"]
 ALL_BANDS = RUBIN_BANDS + EUCLID_BANDS
+# With ``nisp_dir`` set, Y/J/H come from separate tiles at NISP's own 0.3"/px
+# (io/cut_euclid_dr1_nisp_native.py --align-rubin) instead of the 0.1" MER tile.
+NISP_BANDS = ["euclid_Y", "euclid_J", "euclid_H"]
+RUBIN_PIXEL_SCALE = 0.2
+MER_PIXEL_SCALE = 0.1
+NISP_PIXEL_SCALE = 0.3
 
 # Wavelength-ordered band lists used to pick adversarial neighbours.
 RUBIN_BY_WAVELENGTH = list(RUBIN_BANDS)    # u, g, r, i, z, y
@@ -115,9 +121,13 @@ class JAISPDatasetV10(Dataset):
         min_rubin_bands: int = 2,
         finite_frac_thresh: float = 0.30,
         seed: int = 42,
+        nisp_dir: Optional[str] = None,
     ):
         self.rubin_dir = Path(rubin_dir)
         self.euclid_dir = Path(euclid_dir)
+        # NISP Y/J/H at 0.3"/px from <nisp_dir>/<tile>_nisp.npz; VIS stays on euclid_dir
+        self.nisp_dir = str(nisp_dir) if nisp_dir else None
+        self.nisp_dir_alt = None     # paired shallower NISP tiles (see euclid_dir_alt)
         self.load_euclid = load_euclid
         self.augment = augment
         self.mmap = mmap
@@ -146,6 +156,8 @@ class JAISPDatasetV10(Dataset):
             "load_euclid": bool(load_euclid), "min_rubin_bands": self.min_rubin_bands,
             "finite_frac_thresh": self.finite_frac_thresh, "n_files": len(tile_ids),
         }
+        if self.nisp_dir:
+            cache_key["nisp_dir"] = os.path.realpath(self.nisp_dir)
         if cache_path and os.path.exists(cache_path):
             with open(cache_path) as fh:
                 cached = json.load(fh)
@@ -158,6 +170,7 @@ class JAISPDatasetV10(Dataset):
                         "tile_id": t["tile_id"],
                         "rubin_path": os.path.join(rubin_dir, f"{t['tile_id']}.npz"),
                         "euclid_path": ep if os.path.exists(ep) else None,
+                        "nisp_path": self._nisp_path(t["tile_id"]),
                         "avail_rubin": t["avail_rubin"],
                         "avail_euclid": t["avail_euclid"],
                     })
@@ -172,10 +185,17 @@ class JAISPDatasetV10(Dataset):
             if len(avail_r) < self.min_rubin_bands:
                 continue
             avail_e = self._scan_euclid(ep) if (load_euclid and os.path.exists(ep)) else []
+            npth = self._nisp_path(tid)
+            if self.nisp_dir and avail_e:
+                # VIS from the MER tile, Y/J/H from the native NISP tile
+                avail_e = [b for b in avail_e if b not in NISP_BANDS]
+                if npth:
+                    avail_e += self._scan_euclid(npth, NISP_BANDS)
             self.tiles.append({
                 "tile_id": tid,
                 "rubin_path": rp,
                 "euclid_path": ep if os.path.exists(ep) else None,
+                "nisp_path": npth,
                 "avail_rubin": avail_r,
                 "avail_euclid": avail_e,
             })
@@ -212,12 +232,31 @@ class JAISPDatasetV10(Dataset):
         except Exception:
             return []
 
-    def _scan_euclid(self, path: str) -> List[str]:
+    def _nisp_path(self, tile_id: str) -> Optional[str]:
+        if not self.nisp_dir:
+            return None
+        p = os.path.join(self.nisp_dir, f"{tile_id}_nisp.npz")
+        return p if os.path.exists(p) else None
+
+    def _band_path(self, tile: Dict, band: str) -> str:
+        """File holding ``band`` for this tile."""
+        if self.nisp_dir and band in NISP_BANDS:
+            return tile["nisp_path"]
+        return tile["euclid_path"]
+
+    def _band_path_alt(self, tile: Dict, band: str) -> str:
+        """Same, in the paired shallower tile set."""
+        if self.nisp_dir and band in NISP_BANDS:
+            return os.path.join(str(self.nisp_dir_alt), os.path.basename(tile["nisp_path"]))
+        return os.path.join(str(self.euclid_dir_alt), os.path.basename(tile["euclid_path"]))
+
+    def _scan_euclid(self, path: str, bands: Optional[List[str]] = None) -> List[str]:
         try:
             data = np.load(path, mmap_mode="r" if self.mmap else None, allow_pickle=True)
             return [
                 b for b, key in zip(EUCLID_BANDS, EUCLID_BAND_KEYS)
-                if f"img_{key}" in data and self._finite_ok(data[f"img_{key}"])
+                if (bands is None or b in bands)
+                and f"img_{key}" in data and self._finite_ok(data[f"img_{key}"])
             ]
         except Exception:
             return []
@@ -295,7 +334,7 @@ class JAISPDatasetV10(Dataset):
         if self.load_euclid and tile["euclid_path"] and tile["avail_euclid"]:
             for band in tile["avail_euclid"]:
                 try:
-                    img, rms = self._load_euclid_band(tile["euclid_path"], band)
+                    img, rms = self._load_euclid_band(self._band_path(tile, band), band)
                 except Exception:
                     continue
                 img = np.nan_to_num(img, nan=0.0)
@@ -314,21 +353,24 @@ class JAISPDatasetV10(Dataset):
             "has_euclid": bool(euclid_data),
             "aug_params": aug_params,
         }
+        if self.nisp_dir and euclid_data:
+            # pixel scale of each Euclid band (absent = all at the MER 0.1")
+            out["euclid_scales"] = {b: (NISP_PIXEL_SCALE if b in NISP_BANDS else MER_PIXEL_SCALE)
+                                    for b in euclid_data}
         if (euclid_data and self.augment and self.euclid_dir_alt
+                and (self.nisp_dir_alt or not self.nisp_dir)
                 and self.rng.random() < self.p_euclid_alt):
-            alt = os.path.join(str(self.euclid_dir_alt), os.path.basename(tile["euclid_path"]))
             ctx = {}
-            if os.path.exists(alt):
-                for band in euclid_data:
-                    try:
-                        img, rms = self._load_euclid_band(alt, band)
-                    except Exception:
-                        continue
-                    img = np.nan_to_num(img, nan=0.0)
-                    rms = np.maximum(np.nan_to_num(rms, nan=1.0), 1e-10)
-                    img, rms = self._apply_aug(img, rms, *aug_params)
-                    ctx[band] = {"image": torch.from_numpy(img[None].copy()),
-                                 "rms":   torch.from_numpy(rms[None].copy())}
+            for band in euclid_data:
+                try:
+                    img, rms = self._load_euclid_band(self._band_path_alt(tile, band), band)
+                except Exception:
+                    continue
+                img = np.nan_to_num(img, nan=0.0)
+                rms = np.maximum(np.nan_to_num(rms, nan=1.0), 1e-10)
+                img, rms = self._apply_aug(img, rms, *aug_params)
+                ctx[band] = {"image": torch.from_numpy(img[None].copy()),
+                             "rms":   torch.from_numpy(rms[None].copy())}
             if len(ctx) == len(euclid_data):
                 out["euclid_ctx"] = ctx
         return out
@@ -375,6 +417,71 @@ def trim_euclid_to_rubin(sample: Dict, scale_ratio: int = 2) -> Dict:
     return out
 
 
+def crop_sample_at(sample: Dict, x0_r: int, y0_r: int, cs: int) -> Dict:
+    """Crop every band to the sky window of Rubin pixels [x0_r, x0_r+cs) x [y0_r, y0_r+cs).
+
+    Works for Euclid bands at different pixel scales (``sample["euclid_scales"]``).
+    Every tile is centred on the Rubin tile centre, so a band with pixel scale s
+    and N pixels starts at  N/2 + (x0_r - W_r/2) * 0.2/s ; the window must fall on
+    whole pixels of every band (see ``native_crop_grid``).
+    """
+    rubin = sample["rubin"]
+    scales = sample.get("euclid_scales", {})
+    _, H_r, W_r = next(iter(rubin.values()))["image"].shape
+
+    def cut(data, s):
+        _, H, W = data["image"].shape
+        f = RUBIN_PIXEL_SCALE / s
+        x0, y0 = W / 2 + (x0_r - W_r / 2) * f, H / 2 + (y0_r - H_r / 2) * f
+        n = cs * f
+        ix, iy, m = int(round(x0)), int(round(y0)), int(round(n))
+        if max(abs(x0 - ix), abs(y0 - iy), abs(n - m)) > 1e-6 or ix < 0 or iy < 0 or ix + m > W or iy + m > H:
+            raise ValueError(f"crop ({x0_r},{y0_r},{cs}) is not on the pixel grid of a {s}\"/px band of {W} px")
+        return {k: data[k][:, iy:iy + m, ix:ix + m].contiguous() for k in ("image", "rms")}
+
+    out = {
+        "tile_id": sample["tile_id"],
+        "rubin": {b: cut(d, RUBIN_PIXEL_SCALE) for b, d in rubin.items()},
+        "euclid": {b: cut(d, scales.get(b, MER_PIXEL_SCALE)) for b, d in sample.get("euclid", {}).items()},
+        "aug_params": sample.get("aug_params", (0, False, False)),
+        "crop_origin_rubin": (x0_r, y0_r),
+        "euclid_scales": scales,
+    }
+    out["has_euclid"] = bool(out["euclid"])
+    if sample.get("euclid_ctx"):
+        out["euclid_ctx"] = {b: cut(d, scales.get(b, MER_PIXEL_SCALE)) for b, d in sample["euclid_ctx"].items()}
+    return out
+
+
+def native_crop_grid(tile_px: int, crop_size_rubin: int) -> Tuple[int, int, int]:
+    """Allowed Rubin crop origins when a 0.3"/px band is present.
+
+    0.3" pixel edges coincide with Rubin (0.2") pixel edges every 3 Rubin pixels,
+    counted from the tile centre. Returns (crop size, first origin, number of
+    origins), origins being first + 3*k; the crop size is rounded down to a
+    multiple of 6 (whole pixels in every band, even size).
+    """
+    cs = min(int(crop_size_rubin), tile_px)
+    cs -= cs % 6
+    first = (tile_px // 2) % 3
+    n = (tile_px - cs - first) // 3 + 1
+    return cs, first, n
+
+
+def trim_to_common_footprint(sample: Dict) -> Dict:
+    """Whole-tile version of the crop: the largest window all bands share.
+
+    Without a 0.3" band this is ``trim_euclid_to_rubin``. With one, the Rubin tile
+    itself loses 1 px on each side (512 -> 510 px) so that the window is a whole
+    number of NISP pixels.
+    """
+    if not sample.get("euclid_scales") or not sample.get("rubin"):
+        return trim_euclid_to_rubin(sample)
+    _, H_r, _ = next(iter(sample["rubin"].values()))["image"].shape
+    cs, first, _ = native_crop_grid(H_r, H_r)
+    return crop_sample_at(sample, first, first, cs)
+
+
 def random_crop_sample(
     sample: Dict,
     crop_size_rubin: int,
@@ -394,6 +501,11 @@ def random_crop_sample(
 
     ref = next(iter(rubin.values()))
     _, H_r, W_r = ref["image"].shape
+    if sample.get("euclid_scales"):
+        cs, first, n = native_crop_grid(min(H_r, W_r), crop_size_rubin)
+        y0_r = first + 3 * int(rng.randint(0, n))
+        x0_r = first + 3 * int(rng.randint(0, n))
+        return crop_sample_at(sample, x0_r, y0_r, cs)
     cs = min(int(crop_size_rubin), H_r, W_r)
 
     y0_r = int(rng.randint(0, max(1, H_r - cs)))
@@ -593,6 +705,9 @@ __all__ = [
     "adversarial_drop",
     "band_group",
     "collate_v10",
+    "crop_sample_at",
+    "native_crop_grid",
+    "trim_to_common_footprint",
     "make_loader_v10",
     "random_crop_sample",
     "sample_context_target_v10",

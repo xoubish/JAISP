@@ -997,6 +997,9 @@ def main():
                         'models/detection/run_centernet_detections.py. If set, these '
                         'detections are used for VIS seed positions and no detector '
                         'inference is required inside this evaluator.')
+    p.add_argument('--nisp-dir', type=str, default=None,
+                   help='Native 0.3"/px NISP tiles for the Y/J/H encoder inputs (nisp_native '
+                        'foundation); needs --align-tiles.')
     p.add_argument('--align-tiles', action='store_true',
                    help='Pad Rubin with blank sky to the Euclid tile footprint, so Rubin and Euclid cover the same sky when the encoder fuses them (removes a ~6%% scale mismatch). A head must be trained and evaluated with the same setting. Not compatible with a precomputed bottleneck cache.')
     p.add_argument('--features-cache-dir', type=str, default=None,
@@ -1029,6 +1032,8 @@ def main():
     args = p.parse_args()
     from astrometry2.dataset import set_align_rubin_euclid
     set_align_rubin_euclid(args.align_tiles)
+    from astrometry2.dataset import set_native_nisp_dir
+    set_native_nisp_dir(getattr(args, 'nisp_dir', None))
     if args.align_tiles and getattr(args, 'features_cache_dir', None):
         raise SystemExit('--align-tiles needs live encoding: pass --features-cache-dir "" '
                          '(cached bottlenecks were made without the alignment)')
