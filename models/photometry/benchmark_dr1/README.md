@@ -39,6 +39,29 @@ real = score.score_real(B.src, real_table)       # src_id, band, flux_wide, flux
 Rebuild: `python -m photometry.benchmark_dr1.build` (from `models/`, ~2 min with 32 workers; `--tiles` takes any
 tile list, e.g. training tiles for a training-time injection set). Baseline: `python -m photometry.benchmark_dr1.baseline_aperture`.
 
+## Model-fitting baselines (Q1 mixture photometer, Tractor)
+
+`scenes.py` is the shared adapter: per tile it builds the source list (injections + de-duplicated deep detections),
+masks, positions and one empirical PSF kernel per band and depth (stars of the tiles themselves; see its docstring),
+in the input layout of `self_supervised/detcat`. `run_mixture.py` runs the Q1 mixture photometer (one 12" scene per
+target, neighbours within 10" fitted jointly, fixed robust background, prior modes `image` / `population` /
+`foundation`), `run_tractor.py` the upstream Tractor VIS profile ladder with frozen positions and forced photometry in
+all ten bands. `collect.py` writes `results/<method>_{inj,real}.csv` and the score tables.
+
+```bash
+# from models/ : PSF library (once)
+python -m photometry.benchmark_dr1.scenes --workers 32
+# from the repository root, single-threaded BLAS; tiles are a range in the order of Benchmark().tiles
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m models.photometry.benchmark_dr1.run_mixture --tiles 0 100 --workers 40
+models/photometry/self_supervised/runs/tractor_env/bin/python -m models.photometry.benchmark_dr1.run_tractor --tiles 0 100 --workers 40
+# from models/
+python -m photometry.benchmark_dr1.collect --method mixture --work work_mixture --mode image --tiles 0 100
+python -m photometry.benchmark_dr1.collect --method tractor --work work_tractor --tiles 0 100
+```
+
+Cost: mixture ~3 s per target and core (two prior modes); Tractor 5-10 min per tile and depth on one core.
+
 ## Caveats
 
 - Donors come from the deep stacks, so their PSF is the deep-stack PSF; a single wide visit differs slightly.
